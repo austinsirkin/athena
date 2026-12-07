@@ -17,6 +17,8 @@ in the UI is repeated by the API, which is the authority.
 - [Assumptions and trade-offs](#assumptions-and-trade-offs)
 - [Not yet done](#not-yet-done)
 
+![Dashboard](screenshots/dashboard.png)
+
 ## Running it
 
 ```bash
@@ -182,6 +184,16 @@ and rows wrap.
 Page tests render the real routes against `MockApi`, so they exercise the
 same code paths the browser does.
 
+`frontend/e2e/real-api.cjs` drives a real browser (Playwright) through the
+whole app against the real API and database: sign-up as first Admin, a wrong
+password, review workflow and steps, custom fields, a project, creating cases
+with tags and fields, the dashboard, live search by text and id prefix,
+updating a case to the next review step, an edit conflict from a second tab,
+a second user signing up as Reader and being promoted, the last-Admin guard,
+profile and icon upload, deleting a case, and sign-out. Run it against a
+fresh stack on 127.0.0.1:8000. The screenshots in
+[docs/screenshots](screenshots) come from that run.
+
 ## Assumptions and trade-offs
 
 - **The UI follows the API's role matrix**: Creators create and update cases,
@@ -199,7 +211,7 @@ same code paths the browser does.
 ## Not yet done
 
 - Paging beyond the API's list limits (50 cases per search).
-- Browser end-to-end tests in CI (Playwright) against the running cluster.
+- Running the browser end-to-end check in CI against the kind cluster.
 - Client-side cropping before icon upload (the server already re-encodes).
 - History lines for a changed project or assignee show the record's id rather
   than its name (the API's diff stores ids).
