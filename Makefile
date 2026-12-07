@@ -12,6 +12,8 @@ CLUSTER        ?= athena
 NAMESPACE      ?= athena
 OVERLAY        ?= infra/k8s/overlays/local
 KIND_CONFIG    ?= infra/kind/cluster.yaml
+KIND_SECRETS   ?= infra/kind/.secrets
+TLS_DIR        ?= $(OVERLAY)/.secrets/tls
 KIND_IMAGE     ?=                 # optional, e.g. kindest/node:v1.34.3
 APP_REPLICAS   ?= 2
 # Optional PEM bundle for networks that intercept TLS (corporate proxies).
@@ -59,16 +61,19 @@ lint: ## Ruff lint and format check
 
 # --- Local cluster -------------------------------------------------------------
 .PHONY: cluster-up cluster-down secrets load deploy migrate up down
-cluster-up: ## Create the kind cluster (app published on 127.0.0.1:80)
+cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypted in etcd)
+	scripts/gen-etcd-encryption.sh $(KIND_SECRETS)
+	sed 's|@@SECRETS_DIR@@|$(abspath $(KIND_SECRETS))|' $(KIND_CONFIG) > $(KIND_SECRETS)/cluster.rendered.yaml
 	@kind get clusters | grep -qx '$(CLUSTER)' || \
-	  kind create cluster --name $(CLUSTER) --config $(KIND_CONFIG) \
+	  kind create cluster --name $(CLUSTER) --config $(KIND_SECRETS)/cluster.rendered.yaml \
 	    $(if $(strip $(KIND_IMAGE)),--image $(strip $(KIND_IMAGE)),) --wait 180s
 
 cluster-down: ## Delete the kind cluster and ALL its data
 	kind delete cluster --name $(CLUSTER)
 
-secrets: ## Generate local secrets once (kept if they already exist)
+secrets: ## Generate local secrets and TLS certificates once (existing ones are kept)
 	scripts/gen-secrets.sh $(OVERLAY)/.secrets
+	scripts/gen-certs.sh $(TLS_DIR) $(NAMESPACE)
 
 load: ## Copy the images into the kind node
 	kind load docker-image --name $(CLUSTER) $(APP_IMAGE) $(DB_IMAGE)
@@ -79,7 +84,7 @@ deploy: secrets ## Apply manifests, run migrations, wait for rollout
 	$(KUBECTL) rollout status statefulset/athena-db --timeout=300s
 	$(KUBECTL) wait --for=condition=complete job/athena-migrate --timeout=600s
 	$(KUBECTL) rollout status deployment/athena-app --timeout=300s
-	@echo "Athena is up at http://127.0.0.1/"
+	@echo "Athena is up at https://127.0.0.1/ (trust $(TLS_DIR)/ca.crt to avoid browser warnings)"
 
 migrate: ## Re-run database migrations
 	$(KUBECTL) delete job athena-migrate --ignore-not-found
@@ -123,8 +128,8 @@ logs-db: ## Tail database logs
 psql: ## Open psql inside the database pod (local socket only)
 	$(KUBECTL) exec -it statefulset/athena-db -- psql -U postgres -d athena_db
 
-smoke: ## Check the app answers on 127.0.0.1 and the DB is isolated
-	scripts/smoke-test.sh $(CLUSTER) $(NAMESPACE)
+smoke: ## Check HTTPS on 127.0.0.1, DB isolation and encryption in transit/at rest
+	CA_CERT=$(TLS_DIR)/ca.crt scripts/smoke-test.sh $(CLUSTER) $(NAMESPACE)
 
 metrics-server: ## Install metrics-server so the HPA can act (kind needs --kubelet-insecure-tls)
 	kubectl --context kind-$(CLUSTER) apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml

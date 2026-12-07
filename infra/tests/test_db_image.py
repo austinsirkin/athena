@@ -4,9 +4,11 @@ Build first:  docker build -t athena_db:test docker/db
 Override the tag with ATHENA_DB_IMAGE.
 """
 
+import io
 import os
 import shutil
 import subprocess
+import tarfile
 import time
 import uuid
 
@@ -31,9 +33,73 @@ def _image_present():
         pytest.skip(f"image {IMAGE} not built")
 
 
-def run_init_expecting_failure(env: dict[str, str]) -> str:
+@pytest.fixture(scope="module")
+def certs(tmp_path_factory):
+    from conftest import REPO_ROOT
+
+    out = tmp_path_factory.mktemp("tls")
+    subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts" / "gen-certs.sh"), str(out)],
+        check=True,
+        capture_output=True,
+    )
+    return out
+
+
+def tls_volume(src, uid: int, mapping: dict[str, str]) -> str:
+    """Docker volume holding ``mapping`` (dest -> src file), owned by uid."""
+    volume = f"athena-tls-{uuid.uuid4().hex[:8]}"
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for dest, name in mapping.items():
+            tar.add(src / name, arcname=dest)
+    docker("volume", "create", volume)
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "-i",
+            "--rm",
+            "--user",
+            "0:0",
+            "--entrypoint",
+            "sh",
+            "-v",
+            f"{volume}:/dst",
+            IMAGE,
+            "-c",
+            f"tar -xf - -C /dst && chown -R {uid}:{uid} /dst && chmod 600 /dst/*",
+        ],
+        input=buffer.getvalue(),
+        check=True,
+        capture_output=True,
+    )
+    return volume
+
+
+@pytest.fixture(scope="module")
+def server_tls(certs):
+    volume = tls_volume(certs, 999, {"tls.crt": "db.crt", "tls.key": "db.key", "ca.crt": "ca.crt"})
+    yield volume
+    docker("volume", "rm", "-f", volume, check=False)
+
+
+@pytest.fixture(scope="module")
+def client_tls(certs):
+    volume = tls_volume(
+        certs,
+        999,
+        {"ca.crt": "ca.crt", "client.crt": "db-client.crt", "client.key": "db-client.key"},
+    )
+    yield volume
+    docker("volume", "rm", "-f", volume, check=False)
+
+
+def run_init_expecting_failure(env: dict[str, str], tls_volume_name: str | None) -> str:
     name = f"athena-db-fail-{uuid.uuid4().hex[:8]}"
     args = ["run", "--name", name]
+    if tls_volume_name:
+        args += ["-v", f"{tls_volume_name}:/etc/athena/tls:ro"]
     for key, value in env.items():
         args += ["-e", f"{key}={value}"]
     try:
@@ -44,31 +110,39 @@ def run_init_expecting_failure(env: dict[str, str]) -> str:
         docker("rm", "-f", name, check=False)
 
 
-def test_refuses_to_start_without_app_password():
-    logs = run_init_expecting_failure({"POSTGRES_PASSWORD": SUPER_PW})
+def test_refuses_to_start_without_tls_material():
+    logs = run_init_expecting_failure(
+        {"POSTGRES_PASSWORD": SUPER_PW, "ATHENA_APP_DB_PASSWORD": APP_PW}, None
+    )
+    assert "TLS is mandatory" in logs
+
+
+def test_refuses_to_start_without_app_password(server_tls):
+    logs = run_init_expecting_failure({"POSTGRES_PASSWORD": SUPER_PW}, server_tls)
     assert "ATHENA_APP_DB_PASSWORD must be set" in logs
 
 
-def test_refuses_short_app_password():
+def test_refuses_short_app_password(server_tls):
     logs = run_init_expecting_failure(
-        {"POSTGRES_PASSWORD": SUPER_PW, "ATHENA_APP_DB_PASSWORD": "short"}
+        {"POSTGRES_PASSWORD": SUPER_PW, "ATHENA_APP_DB_PASSWORD": "short"}, server_tls
     )
     assert "at least 16 characters" in logs
 
 
-def test_refuses_invalid_createdb_flag():
+def test_refuses_invalid_createdb_flag(server_tls):
     logs = run_init_expecting_failure(
         {
             "POSTGRES_PASSWORD": SUPER_PW,
             "ATHENA_APP_DB_PASSWORD": APP_PW,
             "ATHENA_APP_DB_ALLOW_CREATEDB": "yes-please",
-        }
+        },
+        server_tls,
     )
     assert "must be true or false" in logs
 
 
 @pytest.fixture(scope="module")
-def database():
+def database(server_tls, client_tls):
     """A production-mode athena_db on a private Docker network."""
     suffix = uuid.uuid4().hex[:8]
     network, name = f"athena-test-{suffix}", f"athena-db-{suffix}"
@@ -82,6 +156,8 @@ def database():
         network,
         "--network-alias",
         "athena-db",
+        "-v",
+        f"{server_tls}:/etc/athena/tls:ro",
         "-e",
         f"POSTGRES_PASSWORD={SUPER_PW}",
         "-e",
@@ -91,38 +167,42 @@ def database():
     try:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
-            state = docker("inspect", "-f", "{{.State.Health.Status}}", name).stdout.strip()
-            if state == "healthy":
+            state = docker(
+                "inspect", "-f", "{{.State.Status}} {{.State.Health.Status}}", name
+            ).stdout.strip()
+            if state == "running healthy":
                 break
+            if state.startswith("exited"):
+                pytest.fail(f"database exited:\n{docker('logs', name).stderr}")
             time.sleep(1)
         else:
             pytest.fail(f"database never became healthy:\n{docker('logs', name).stderr}")
-        yield network, name
+        yield network, name, client_tls
     finally:
         docker("rm", "-f", name, check=False)
         docker("network", "rm", network, check=False)
 
 
-def psql_over_tcp(database, user, password, dbname, sql):
-    network, _ = database
+def psql_over_tcp(database, user, password, dbname, sql, *, sslmode="verify-full", cert=True):
+    network, _, client_tls = database
+    env = ["-e", f"PGPASSWORD={password}", "-e", f"PGSSLMODE={sslmode}"]
+    env += ["-e", "PGSSLROOTCERT=/tls/ca.crt"]
+    if cert:
+        env += ["-e", "PGSSLCERT=/tls/client.crt", "-e", "PGSSLKEY=/tls/client.key"]
+    else:
+        env += ["-e", "PGSSLCERT=/nonexistent", "-e", "PGSSLKEY=/nonexistent"]
     return docker(
         "run",
         "--rm",
         "--network",
         network,
-        "-e",
-        f"PGPASSWORD={password}",
+        "-v",
+        f"{client_tls}:/tls:ro",
+        *env,
         "--entrypoint",
         "psql",
         IMAGE,
-        "-h",
-        "athena-db",
-        "-U",
-        user,
-        "-d",
-        dbname,
-        "-tAc",
-        sql,
+        *("-h", "athena-db", "-U", user, "-d", dbname, "-tAc", sql),
         check=False,
     )
 
@@ -168,6 +248,12 @@ def test_superuser_cannot_log_in_over_network(database):
     assert "rejects connection" in result.stderr
 
 
+def test_private_key_installed_with_owner_only_permissions(database):
+    _, name, _ = database
+    mode = docker("exec", name, "stat", "-c", "%a %u", "/var/run/postgresql/tls/tls.key")
+    assert mode.stdout.strip() == "600 999"
+
+
 def test_app_role_cannot_reach_maintenance_database(database):
     result = psql_over_tcp(database, "athena_app", APP_PW, "postgres", "SELECT 1")
     assert result.returncode != 0
@@ -180,11 +266,34 @@ def test_app_role_cannot_create_databases(database):
     assert "permission denied" in result.stderr
 
 
+def test_connection_is_tls13_with_client_certificate(database):
+    sql = "SELECT ssl, version, client_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+    result = psql_over_tcp(database, "athena_app", APP_PW, "athena_db", sql)
+    assert result.returncode == 0, result.stderr
+    ssl, version, client_dn = result.stdout.strip().split("|")
+    assert (ssl, version) == ("t", "TLSv1.3")
+    assert "CN=athena_app" in client_dn
+
+
+def test_plaintext_connection_rejected(database):
+    result = psql_over_tcp(
+        database, "athena_app", APP_PW, "athena_db", "SELECT 1", sslmode="disable"
+    )
+    assert result.returncode != 0
+    assert "no encryption" in result.stderr
+
+
+def test_tls_without_client_certificate_rejected(database):
+    result = psql_over_tcp(database, "athena_app", APP_PW, "athena_db", "SELECT 1", cert=False)
+    assert result.returncode != 0
+    assert "certificate" in result.stderr
+
+
 def test_server_runs_as_postgres_user(database):
-    _, name = database
+    _, name, _ = database
     assert docker("exec", name, "id", "-u").stdout.strip() == "999"
 
 
 def test_no_host_port_published(database):
-    _, name = database
+    _, name, _ = database
     assert docker("port", name).stdout.strip() == ""

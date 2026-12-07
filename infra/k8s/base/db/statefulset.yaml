@@ -96,7 +96,14 @@ spec:
               mountPath: /tmp
             - name: shm
               mountPath: /dev/shm
+            - name: tls # server cert/key + CA for client certs
+              mountPath: /etc/athena/tls
+              readOnly: true
       volumes:
+        - name: tls
+          secret:
+            secretName: athena-db-tls
+            defaultMode: 0440 # root:fsGroup(999); copied to a private dir at start
         - name: run
           emptyDir:
             sizeLimit: 16Mi

@@ -99,6 +99,18 @@ def test_app_liveness_does_not_depend_on_database(local_manifests):
     assert c["readinessProbe"]["httpGet"]["path"] == "/readyz"
 
 
+def test_app_probes_and_ports_are_https_only(local_manifests):
+    c = one(local_manifests, "Deployment", "athena-app")["spec"]["template"]["spec"]["containers"][
+        0
+    ]
+    assert [p["name"] for p in c["ports"]] == ["https"]
+    for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+        assert c[probe]["httpGet"]["scheme"] == "HTTPS"
+    for svc in by_kind(local_manifests, "Service"):
+        if svc["spec"]["selector"].get("app.kubernetes.io/name") == "athena-app":
+            assert [(p["name"], p["port"]) for p in svc["spec"]["ports"]] == [("https", 443)]
+
+
 # --- Database isolation -----------------------------------------------------
 
 
@@ -117,7 +129,7 @@ def test_only_the_app_is_exposed_outside_the_cluster(local_manifests):
     ]
     assert [s["metadata"]["name"] for s in exposed] == ["athena-app-nodeport"]
     assert exposed[0]["spec"]["selector"] == {"app.kubernetes.io/name": "athena-app"}
-    assert exposed[0]["spec"]["ports"][0]["nodePort"] == 30080
+    assert exposed[0]["spec"]["ports"][0]["nodePort"] == 30443
 
 
 def test_default_deny_policy_exists(local_manifests):
@@ -146,8 +158,16 @@ def test_db_client_label_only_on_app_and_migrations(local_manifests):
     assert clients == {"athena-app", "athena-migrate"}
 
 
-def test_app_egress_limited_to_database(local_manifests):
+def test_app_accepts_only_https_port(local_manifests):
     spec = one(local_manifests, "NetworkPolicy", "athena-app")["spec"]
+    assert spec["policyTypes"] == ["Ingress"]
+    (rule,) = spec["ingress"]
+    assert rule["ports"] == [{"protocol": "TCP", "port": 8000}]
+
+
+def test_db_clients_egress_limited_to_database(local_manifests):
+    spec = one(local_manifests, "NetworkPolicy", "db-client-egress")["spec"]
+    assert spec["podSelector"] == {"matchLabels": {"athena.io/db-client": "true"}}
     (rule,) = spec["egress"]
     assert rule["to"] == [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "athena-db"}}}]
     assert rule["ports"] == [{"protocol": "TCP", "port": 5432}]
@@ -176,6 +196,46 @@ def test_configmaps_hold_no_credentials(local_manifests):
             assert not any(w in key.upper() for w in ("PASSWORD", "SECRET", "TOKEN")), key
 
 
+def test_database_connection_requires_verified_mutual_tls(local_manifests):
+    data = one(local_manifests, "ConfigMap", "athena-app-config")["data"]
+    assert data["POSTGRES_SSLMODE"] == "verify-full"
+    mounts = {}
+    for doc, c in containers(local_manifests):
+        if doc["metadata"]["name"] in ("athena-app", "athena-migrate"):
+            mounts = {m["mountPath"] for m in c["volumeMounts"]}
+            for key in ("POSTGRES_SSLROOTCERT", "POSTGRES_SSLCERT", "POSTGRES_SSLKEY"):
+                assert data[key].rsplit("/", 1)[0] in mounts, (doc["metadata"]["name"], key)
+
+
+def test_tls_secrets_hold_the_expected_files(local_manifests):
+    secrets = {
+        s["metadata"]["name"].rsplit("-", 1)[0]: s for s in by_kind(local_manifests, "Secret")
+    }
+    assert set(secrets["athena-db-tls"]["data"]) == {"tls.crt", "tls.key", "ca.crt"}
+    assert set(secrets["athena-app-db-tls"]["data"]) == {"ca.crt", "db-client.crt", "db-client.key"}
+    assert secrets["athena-app-https"]["type"] == "kubernetes.io/tls"
+
+
+def test_secret_volumes_are_not_world_readable(local_manifests):
+    for doc, spec in pod_specs(local_manifests):
+        for volume in spec.get("volumes", []):
+            if "secret" in volume:
+                mode = volume["secret"]["defaultMode"]
+                assert mode & 0o007 == 0, (doc["metadata"]["name"], volume["name"], oct(mode))
+
+
+def test_app_has_encryption_keys_in_secret(local_manifests):
+    import base64
+
+    secrets = {
+        s["metadata"]["name"].rsplit("-", 1)[0]: s for s in by_kind(local_manifests, "Secret")
+    }
+    data = secrets["athena-app-secrets"]["data"]
+    keys = base64.b64decode(data["ATHENA_FIELD_ENCRYPTION_KEYS"]).decode()
+    assert len(keys) == 44 and keys.endswith("=")
+    assert len(base64.b64decode(data["ATHENA_SEARCH_HMAC_KEY"])) >= 32
+
+
 def test_every_secret_and_configmap_reference_resolves(local_manifests):
     secrets = {s["metadata"]["name"]: s for s in by_kind(local_manifests, "Secret")}
     configmaps = {c["metadata"]["name"] for c in by_kind(local_manifests, "ConfigMap")}
@@ -190,6 +250,10 @@ def test_every_secret_and_configmap_reference_resolves(local_manifests):
             if ref:
                 assert ref["name"] in secrets, ref
                 assert ref["key"] in secrets[ref["name"]]["data"], ref
+    for _, spec in pod_specs(local_manifests):
+        for volume in spec.get("volumes", []):
+            if "secret" in volume:
+                assert volume["secret"]["secretName"] in secrets, volume
 
 
 def test_app_and_db_share_the_same_app_password(local_manifests):
@@ -243,18 +307,48 @@ def test_app_rollouts_are_zero_downtime(local_manifests):
 def test_app_service_is_stable_clusterip_for_load_balancers(local_manifests):
     svc = one(local_manifests, "Service", "athena-app")
     assert svc["spec"]["type"] == "ClusterIP"
-    assert svc["spec"]["ports"][0]["port"] == 80
+    assert svc["spec"]["ports"][0]["port"] == 443
 
 
 # --- Local cluster ---------------------------------------------------------------
 
 
-def test_kind_publishes_only_on_loopback():
-    config = yaml.safe_load((REPO_ROOT / "infra" / "kind" / "cluster.yaml").read_text())
-    mappings = [m for node in config["nodes"] for m in node.get("extraPortMappings", [])]
+def _kind_config():
+    return yaml.safe_load((REPO_ROOT / "infra" / "kind" / "cluster.yaml").read_text())
+
+
+def test_kind_publishes_only_https_on_loopback():
+    mappings = [m for node in _kind_config()["nodes"] for m in node.get("extraPortMappings", [])]
     assert mappings == [
-        {"containerPort": 30080, "hostPort": 80, "listenAddress": "127.0.0.1", "protocol": "TCP"}
+        {"containerPort": 30443, "hostPort": 443, "listenAddress": "127.0.0.1", "protocol": "TCP"}
     ]
+
+
+def test_kind_encrypts_secrets_in_etcd():
+    (node,) = _kind_config()["nodes"]
+    patch = yaml.safe_load(node["kubeadmConfigPatches"][0])
+    args = {a["name"]: a["value"] for a in patch["apiServer"]["extraArgs"]}
+    path = args["encryption-provider-config"]
+    (mount,) = node["extraMounts"]
+    assert path.startswith(mount["containerPath"] + "/")
+    assert mount["readOnly"] is True
+
+
+def test_etcd_encryption_config_uses_secretbox(tmp_path):
+    subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts" / "gen-etcd-encryption.sh"), str(tmp_path)],
+        check=True,
+        capture_output=True,
+    )
+    config = yaml.safe_load((tmp_path / "encryption-config.yaml").read_text())
+    (rule,) = config["resources"]
+    assert rule["resources"] == ["secrets"]
+    first = rule["providers"][0]
+    assert "secretbox" in first
+    import base64
+
+    assert len(base64.b64decode(first["secretbox"]["keys"][0]["secret"])) == 32
+    assert oct((tmp_path / "encryption-config.yaml").stat().st_mode & 0o777) == "0o600"
 
 
 @pytest.mark.parametrize("path", ["components/gateway"])

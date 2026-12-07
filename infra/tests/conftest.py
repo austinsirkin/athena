@@ -26,11 +26,12 @@ def local_manifests(tmp_path_factory) -> list[dict]:
     work = tmp_path_factory.mktemp("k8s") / "k8s"
     shutil.copytree(K8S_DIR, work, ignore=shutil.ignore_patterns(".secrets"))
     secrets_dir = work / "overlays" / "local" / ".secrets"
-    subprocess.run(  # noqa: S603
-        ["bash", str(REPO_ROOT / "scripts" / "gen-secrets.sh"), str(secrets_dir)],
-        check=True,
-        capture_output=True,
-    )
+    for script, target in (("gen-secrets.sh", secrets_dir), ("gen-certs.sh", secrets_dir / "tls")):
+        subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / script), str(target)],
+            check=True,
+            capture_output=True,
+        )
     return kustomize(work / "overlays" / "local")
 
 

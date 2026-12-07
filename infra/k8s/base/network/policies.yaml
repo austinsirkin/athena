@@ -29,8 +29,8 @@ spec:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
 ---
-# Web traffic may reach the app (from the node port, an ingress controller or
-# a load balancer). The app may only call out to the database.
+# HTTPS traffic may reach the app (from the node port, a gateway or a load
+# balancer). The app has no other egress than the db-client rules below.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -39,17 +39,10 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: athena-app
-  policyTypes: ["Ingress", "Egress"]
+  policyTypes: ["Ingress"]
   ingress:
     - ports:
         - { protocol: TCP, port: 8000 }
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: athena-db
-      ports:
-        - { protocol: TCP, port: 5432 }
 ---
 # The database accepts connections only from approved clients (app pods and
 # the migration Job) in this namespace, and makes no outbound connections.
@@ -71,15 +64,17 @@ spec:
         - { protocol: TCP, port: 5432 }
   egress: []
 ---
-# The migration Job needs the database too.
+# The athena.io/db-client=true label is the single grant for database access:
+# it opens egress from the pod (here) and ingress to the database (above).
+# Carried by the app pods and the migration Job.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: athena-migrate
+  name: db-client-egress
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: athena-migrate
+      athena.io/db-client: "true"
   policyTypes: ["Egress"]
   egress:
     - to:

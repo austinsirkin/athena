@@ -20,7 +20,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: make lint
       - name: Shell scripts parse
-        run: bash -n scripts/*.sh docker/db/initdb/*.sh
+        run: bash -n scripts/*.sh scripts/lib/*.sh docker/db/*.sh docker/db/initdb/*.sh
 
   backend:
     runs-on: ubuntu-latest
