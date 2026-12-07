@@ -309,7 +309,7 @@ export function UserEditPage() {
         <AvatarEditor user={user} onChanged={applyUser} />
       </div>
       <form onSubmit={submit} noValidate className="card form">
-        {formError && <Notice kind="error">{formError}</Notice>}
+        {formError && <Notice kind="error" focusOnShow>{formError}</Notice>}
         <p className="muted">
           User id <span className="mono">{user.id}</span> is permanent and can't be changed.
         </p>

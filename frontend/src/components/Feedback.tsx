@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { isApiError } from "../api/errors";
@@ -38,9 +38,25 @@ export function ErrorState({
   );
 }
 
-export function Notice({ kind = "info", children }: { kind?: "info" | "success" | "error"; children: ReactNode }) {
+/**
+ * `focusOnShow` moves focus (and scroll) to the notice when it appears, so a
+ * save error at the top of a long form is seen and announced.
+ */
+export function Notice({
+  kind = "info",
+  focusOnShow = false,
+  children,
+}: {
+  kind?: "info" | "success" | "error";
+  focusOnShow?: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusOnShow) ref.current?.focus();
+  }, [focusOnShow]);
   return (
-    <div className={`notice notice--${kind}`} role={kind === "error" ? "alert" : "status"}>
+    <div ref={ref} tabIndex={focusOnShow ? -1 : undefined} className={`notice notice--${kind}`} role={kind === "error" ? "alert" : "status"}>
       {children}
     </div>
   );

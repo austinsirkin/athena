@@ -79,7 +79,7 @@ export function LoginPage() {
   return (
     <AuthLayout title="Sign in">
       {state.status === "signed_out" && state.error && <Notice kind="info">{state.error}</Notice>}
-      {formError && <Notice kind="error">{formError}</Notice>}
+      {formError && <Notice kind="error" focusOnShow>{formError}</Notice>}
       <form onSubmit={submit} noValidate>
         <TextField
           label="Email"
@@ -151,7 +151,7 @@ export function SignupPage() {
 
   return (
     <AuthLayout title="Create your account">
-      {formError && <Notice kind="error">{formError}</Notice>}
+      {formError && <Notice kind="error" focusOnShow>{formError}</Notice>}
       <form onSubmit={submit} noValidate>
         <TextField label="Full name" name="name" autoComplete="name" maxLength={NAME_MAX} value={name} onChange={(e) => setName(e.target.value)} error={errors.name} required />
         <TextField

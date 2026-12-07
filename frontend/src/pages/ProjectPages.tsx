@@ -277,7 +277,7 @@ export function ProjectFormPage({ mode }: { mode: "create" | "edit" }) {
         </div>
       </header>
       <form onSubmit={submit} noValidate className="card form">
-        {formError && <Notice kind="error">{formError}</Notice>}
+        {formError && <Notice kind="error" focusOnShow>{formError}</Notice>}
         {existing && (
           <p className="muted">
             Project id <span className="mono">{existing.id}</span> is permanent and can't be changed.

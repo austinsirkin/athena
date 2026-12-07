@@ -158,7 +158,7 @@ function NewFieldForm({ entity, onCreated }: { entity: EntityType; onCreated(): 
   return (
     <form className="form new-field" onSubmit={submit} noValidate>
       <h3>Add a field</h3>
-      {formError && <Notice kind="error">{formError}</Notice>}
+      {formError && <Notice kind="error" focusOnShow>{formError}</Notice>}
       <div className="form__row">
         <TextField
           label="Label"

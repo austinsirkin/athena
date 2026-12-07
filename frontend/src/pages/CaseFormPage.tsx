@@ -110,7 +110,7 @@ function CaseForm({
   return (
     <form onSubmit={submit} noValidate className="card form">
       {formError && (
-        <Notice kind="error">
+        <Notice kind="error" focusOnShow>
           {formError.message}{" "}
           {formError.stale && (
             <button type="button" className="btn btn--secondary btn--small" onClick={onReload}>
