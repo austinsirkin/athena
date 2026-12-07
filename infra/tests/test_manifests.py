@@ -6,7 +6,7 @@ import pytest
 import yaml
 from conftest import REPO_ROOT
 
-WORKLOAD_KINDS = {"Deployment", "StatefulSet", "Job"}
+WORKLOAD_KINDS = {"Deployment", "StatefulSet", "Job", "CronJob"}
 
 
 def by_kind(docs, kind):
@@ -19,10 +19,16 @@ def one(docs, kind, name):
     return matches[0]
 
 
+def pod_template(doc):
+    if doc["kind"] == "CronJob":
+        return doc["spec"]["jobTemplate"]["spec"]["template"]
+    return doc["spec"]["template"]
+
+
 def pod_specs(docs):
     for doc in docs:
         if doc["kind"] in WORKLOAD_KINDS:
-            yield doc, doc["spec"]["template"]["spec"]
+            yield doc, pod_template(doc)["spec"]
 
 
 def containers(docs):
@@ -85,7 +91,7 @@ def test_images_are_pinned(local_manifests):
 
 def test_long_running_containers_have_probes(local_manifests):
     for doc, c in containers(local_manifests):
-        if doc["kind"] == "Job":
+        if doc["kind"] in ("Job", "CronJob"):
             continue
         for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
             assert probe in c, f"{doc['metadata']['name']} lacks {probe}"
@@ -153,9 +159,9 @@ def test_db_client_label_only_on_app_and_migrations(local_manifests):
     clients = {
         doc["metadata"]["name"]
         for doc, _ in pod_specs(local_manifests)
-        if doc["spec"]["template"]["metadata"]["labels"].get("athena.io/db-client") == "true"
+        if pod_template(doc)["metadata"]["labels"].get("athena.io/db-client") == "true"
     }
-    assert clients == {"athena-app", "athena-migrate"}
+    assert clients == {"athena-app", "athena-migrate", "athena-backup"}
 
 
 def test_app_accepts_only_https_port(local_manifests):
@@ -357,3 +363,36 @@ def test_optional_components_are_valid_yaml(path):
 
     for file in (K8S_DIR / path).glob("*.yaml"):
         assert list(yaml.safe_load_all(file.read_text()))
+
+
+# --- Backups ----------------------------------------------------------------------
+
+
+def test_backup_runs_as_read_only_role_over_mutual_tls(local_manifests):
+    cron = one(local_manifests, "CronJob", "athena-backup")
+    assert cron["spec"]["concurrencyPolicy"] == "Forbid"
+    (c,) = pod_template(cron)["spec"]["containers"]
+    env = {e["name"]: e.get("value") for e in c["env"]}
+    assert env["PGUSER"] == "athena_backup"
+    assert env["PGSSLMODE"] == "verify-full"
+    assert env["PGSSLCERT"].endswith("db-backup.crt")
+    assert c["command"] == ["/usr/local/bin/athena-backup.sh"]
+
+
+def test_cluster_holds_only_the_public_backup_key(local_manifests):
+    names = {d["metadata"]["name"].rsplit("-", 1)[0]: d for d in local_manifests}
+    recipients = names["athena-backup-recipients"]
+    assert recipients["kind"] == "ConfigMap"
+    assert recipients["data"]["recipients.txt"].startswith("age1")
+    for doc in local_manifests:
+        text = yaml.safe_dump(doc)
+        assert "AGE-SECRET-KEY" not in text, doc["metadata"]["name"]
+
+
+def test_backup_volume_is_mounted_read_write_only_by_backup_job(local_manifests):
+    writers = set()
+    for doc, spec in pod_specs(local_manifests):
+        for volume in spec.get("volumes", []):
+            if volume.get("persistentVolumeClaim", {}).get("claimName") == "athena-backups":
+                writers.add(doc["metadata"]["name"])
+    assert writers == {"athena-backup"}

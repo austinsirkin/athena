@@ -53,6 +53,11 @@ spec:
                 secretKeyRef:
                   name: athena-db-credentials
                   key: ATHENA_APP_DB_PASSWORD
+            - name: ATHENA_BACKUP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: athena-db-credentials
+                  key: ATHENA_BACKUP_DB_PASSWORD
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
