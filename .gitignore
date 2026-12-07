@@ -25,6 +25,7 @@ frontend/dist/
 Thumbs.db
 desktop.ini
 *.swp
+frontend/dist-mock/
 
 # Fetched backups (encrypted, but large and not source)
 /backups/
