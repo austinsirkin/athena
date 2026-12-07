@@ -31,7 +31,7 @@ def case_tag_names(case):
     return [t.name for t in tags.tags_for("case", case)]
 
 
-# --- categories ---------------------------------------------------------------
+# --- categories -----------------------------------------------------------------------
 
 
 def test_only_admins_manage_categories(creator, admin):
@@ -79,7 +79,7 @@ def test_tag_update_validation(admin, review, changes):
         tags.update_tag(admin, review[1][0].public_id, changes)
 
 
-# --- tags -------------------------------------------------------------------------
+# --- tags -----------------------------------------------------------------------------
 
 
 def test_creators_can_make_plain_labels(creator):
@@ -115,7 +115,7 @@ def test_restricted_categories_are_admin_only(admin, creator, case):
         tags.remove_tag(creator, "case", case.public_id, tag.public_id)
 
 
-# --- applying ------------------------------------------------------------------------
+# --- applying -------------------------------------------------------------------------
 
 
 def test_apply_and_remove_tag_bumps_version_and_audits(creator, case):

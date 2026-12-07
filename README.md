@@ -7,8 +7,9 @@ and run on Kubernetes.
 This README covers the platform layer: the containers, the Kubernetes stack,
 and how to build, run and test them. The database schema, PII encryption,
 search and the service layer are described in
-[docs/data-model.md](docs/data-model.md). The API and UI build on top of both
-(see [Extending the platform](#extending-the-platform)).
+[docs/data-model.md](docs/data-model.md). The REST API, sign-in and its
+security design are described in [docs/api.md](docs/api.md), with the OpenAPI
+schema in [docs/openapi.json](docs/openapi.json).
 
 ## Contents
 
@@ -198,6 +199,11 @@ Non-secret values live in the `athena-app-config` ConfigMap
 | `POSTGRES_CONNECT_TIMEOUT` | `5` | seconds |
 | `POSTGRES_STATEMENT_TIMEOUT_MS` | `30000` | server-side query timeout |
 | `GUNICORN_WORKERS` / `GUNICORN_THREADS` | `3` / `4` | per pod |
+| `ATHENA_RATE_LOGIN` / `ATHENA_RATE_SIGNUP` | `10/min` / `20/hour` | per-client sign-in and sign-up limits |
+| `ATHENA_RATE_ANON` / `ATHENA_RATE_USER` | `60/min` / `600/min` | global per-client and per-user limits |
+| `ATHENA_LOGIN_MAX_FAILURES` | `5` | failed sign-ins before an account is locked |
+| `ATHENA_LOGIN_WINDOW_SECONDS` / `ATHENA_LOGIN_LOCK_SECONDS` | `900` / `900` | counting window and lock length |
+| `DJANGO_NUM_PROXIES` | unset | trusted reverse proxies in front of the app, so limits use the real client address |
 
 A missing or malformed value stops the process at start-up with a message
 naming the variable, instead of failing on the first request.
@@ -240,6 +246,10 @@ missing or shorter than 16 characters.
   referrer and opener policies, HttpOnly/SameSite session cookies, 12-character
   minimum passwords, DRF requires authentication by default and throttles
   anonymous and user requests. Health endpoints never reveal error details.
+- **API and sign-in.** CSRF on every unsafe request including sign-in, per-IP
+  rate limits, per-account lockout, roles re-checked against the database on
+  every request, JSON-only bodies with unknown fields rejected. See
+  [docs/api.md](docs/api.md#security-design).
 
 ## Encryption
 
@@ -304,7 +314,8 @@ nodes). Sensitive fields remain encrypted by the application either way.
 | Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
 | Infrastructure | `make test-infra` | Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
 | End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published |
-| Lint | `make lint` | Ruff |
+| API | part of `make test-backend` | Every endpoint over HTTP: sign-up, sign-in, CSRF, lockout and rate limits, every role against every route, privacy of user fields, validation and conflict errors, optimistic concurrency, search, dashboard, review workflows, icons, the error shape, and that the committed OpenAPI schema matches the code |
+| Lint | `make lint` | Ruff, and OpenAPI drift check (`make openapi` regenerates the schema) |
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request,
 including the end-to-end suite on a kind cluster, then stops and restarts the
@@ -319,7 +330,8 @@ app and database individually and runs the smoke test again.
   database, including the test database. They are trusted extensions, so
   migrations can also declare them (`TrigramExtension()`, `CITextExtension()`,
   `BtreeGinExtension()`) without superuser rights.
-- **API routes** go under `/api/` (`core/api_urls.py` is the mount point).
+- **API routes** go under `/api/v1/` (`backend/api/urls.py`); see
+  [docs/api.md](docs/api.md). Regenerate the schema with `make openapi`.
   Everything outside `/api/`, `/admin/`, `/static/` and `/media/` serves the
   React app, so client-side routes work on reload.
 - **Front end** builds with Vite to `/static/`. In development, `npm run dev`
@@ -350,6 +362,9 @@ app and database individually and runs the smoke test again.
   releases exist and should be adopted when allowed.
 
 ## Not yet done
+
+- Email verification, password reset and password change (need an email
+  service), and multi-factor sign-in.
 
 - Automated database backups. When added they must be encrypted (for
   example an operator's WAL archiving to encrypted object storage, or

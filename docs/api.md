@@ -1,0 +1,225 @@
+# Athena REST API
+
+The API is a thin layer over the service functions described in
+[data-model.md](data-model.md). Each view parses the request, calls one
+service function with the signed-in user, and renders the result. Services do
+validation, permission checks, locking, auditing and transactions.
+
+- Base path: `/api/v1/`
+- Schema: [openapi.json](openapi.json), also served at `GET /api/v1/schema`.
+  `make openapi` regenerates it; `make lint` fails if it is out of date.
+- Bodies: JSON only (`application/json`), except icon uploads
+  (`multipart/form-data`, field `image`).
+- Identifiers: public ids only (`C…` case, `U…` user, `P…` project, `T…` tag,
+  `G…` tag category, `A…` custom field). Database row ids never appear.
+
+## Contents
+
+- [Signing in](#signing-in)
+- [Errors](#errors)
+- [Who can do what](#who-can-do-what)
+- [Endpoints](#endpoints)
+- [Records](#records)
+- [Concurrency](#concurrency)
+- [Security design](#security-design)
+- [Code layout](#code-layout)
+- [Assumptions and trade-offs](#assumptions-and-trade-offs)
+
+## Signing in
+
+The browser uses a Django session cookie and a CSRF token:
+
+1. `GET /api/v1/auth/csrf` sets the `csrftoken` cookie and returns it.
+2. Send that value as the `X-CSRFToken` header on every `POST`, `PUT`,
+   `PATCH` and `DELETE`, including sign-up, sign-in and sign-out.
+3. `POST /api/v1/auth/signup {email, password, name}` or
+   `POST /api/v1/auth/login {email, password}` starts a session. Signing in
+   issues a new session id and a new CSRF token, so read the cookie again.
+4. `GET /api/v1/auth/me` returns the user, their role and what they may do.
+5. `POST /api/v1/auth/logout` ends the session.
+
+The first account ever created becomes an Admin. Every later account starts as
+a Reader until an Admin changes its role.
+
+## Errors
+
+Every error has the same body:
+
+```json
+{"code": "invalid", "message": "The submitted data is invalid.",
+ "field_errors": {"title": ["This field is required."]}}
+```
+
+`message` is safe to show to users. `field_errors` appears only for input
+errors and is keyed by request field (nested fields use dots, `items.0.name`).
+
+| Status | Codes | Meaning |
+|---|---|---|
+| 400 | `invalid`, `malformed_request`, `invalid_credentials` | Bad input, bad JSON, or wrong email/password |
+| 401 | `not_authenticated` | Not signed in (or the account was deactivated) |
+| 403 | `permission_denied`, `csrf_failed` | Role too low, or missing/stale CSRF token |
+| 404 | `not_found` | No such record, or a malformed id |
+| 405 | `method_not_allowed` | |
+| 409 | `stale_version`, `email_taken`, `duplicate`, `last_admin`, `self_deactivate`, `has_cases`, `exclusive_violation`, `choice_in_use`, `conflict` | The request conflicts with current data |
+| 415 | `unsupported_media_type` | Not JSON (or not multipart for icons) |
+| 429 | `throttled`, `locked_out` | Too many requests or too many failed sign-ins; see `Retry-After` |
+| 500 | `server_error` | Unexpected failure; details are logged, never returned |
+
+## Who can do what
+
+The caller's role and active flag are re-read from the database on every
+request, and again by the service before any write, so a role change or
+deactivation applies on the very next request.
+
+| | Reader | Creator | Admin |
+|---|---|---|---|
+| Read cases, projects, tags, custom field definitions, public profiles | ✓ | ✓ | ✓ |
+| Edit own name, bio and icon | ✓ | ✓ | ✓ |
+| Create and update cases, set case tags and custom fields | | ✓ | ✓ |
+| Create plain tags | | ✓ | ✓ |
+| Delete cases, read the deletion log | | | ✓ |
+| Edit any user (except the id), set roles, deactivate | | | ✓ |
+| Create, edit, delete projects and membership | | | ✓ |
+| Tag categories, review steps, restricted tags, custom field definitions | | | ✓ |
+| See other users' email and custom fields, user history, search by email | | | ✓ |
+| See admin notes on users | | | ✓ |
+
+The brief describes Creator as "read and update" while the UI spec shows the
+create-case button for Creator and above; the API follows the UI spec
+(Creators create and update; only Admins delete).
+
+## Endpoints
+
+| Method and path | Who | Purpose |
+|---|---|---|
+| `GET auth/csrf` | anyone | CSRF token |
+| `POST auth/signup` | anyone | Create an account and sign in |
+| `POST auth/login` | anyone | Sign in |
+| `POST auth/logout` | anyone | Sign out |
+| `GET auth/me` | signed in | Current user and permissions |
+| `GET cases?q=&tag=&tag=&project=&assignee=&created_by=&limit=` | signed in | Search as you type: exact id, id prefix, or text in title, description or text custom fields; filters combine; tags must all match |
+| `GET cases/recent` | signed in | Dashboard: my 10 most recently updated cases (created by or assigned to me) |
+| `POST cases` | Creator+ | Create, with optional `project`, `assignee`, `tags`, `attributes` |
+| `GET cases/{id}` | signed in | Case with tags, custom fields and `permissions` |
+| `PATCH cases/{id}` | Creator+ | Any of `title`, `description`, `project`, `assignee`, `attributes`, `tags` (complete set), with `expected_version` |
+| `DELETE cases/{id}?expected_version=` | Admin | Delete; logged in the deletion log, history kept |
+| `GET cases/{id}/history` | signed in | Change history, also after deletion |
+| `GET cases/deleted` | Admin | Deletion log: case id, who, when |
+| `POST cases/{id}/tags {tag}` / `DELETE cases/{id}/tags/{tag}` | Creator+ | Apply or remove one tag; a review step replaces the current step |
+| `GET users?q=&role=&limit=` | signed in | Search by id, name fragment, role; exact email for Admins; empty `q` lists newest |
+| `GET users/recent?role=` | signed in | Permissions page: 20 newest users |
+| `GET users/{id}` | signed in | Profile (private fields only for self and Admins) |
+| `PATCH users/{id}` | self or Admin | `name`, `bio`; Admins also `email`, `notes`, `is_active`, `attributes`, `tags` |
+| `PUT users/{id}/role {role}` | Admin | Set Reader, Creator or Admin; the last Admin cannot be demoted |
+| `GET/PUT/DELETE users/{id}/avatar` | signed in / self or Admin | 256x256 PNG icon (ETag = version) |
+| `GET users/{id}/cases` | signed in | The user's current (assigned) cases |
+| `GET users/{id}/history` | Admin | Change history |
+| `POST users/{id}/tags` / `DELETE users/{id}/tags/{tag}` | Admin | Tag a user |
+| `GET projects?q=&mine=&include_archived=` | signed in | Top-nav list, search, or my projects |
+| `POST projects` | Admin | Create |
+| `GET/PATCH/DELETE projects/{id}` | signed in / Admin | Detail with members; edit everything but the id; delete only when empty |
+| `POST/DELETE projects/{id}/members/{user}` | Admin | Membership |
+| `GET projects/{id}/history` | signed in | Change history |
+| `POST projects/{id}/tags` / `DELETE projects/{id}/tags/{tag}` | Admin | Tag a project |
+| `GET tags?q=&applies_to=` | signed in | Tag picker search |
+| `POST tags` | Creator+ (Admin for categories) | Create a tag |
+| `GET/PATCH tags/{id}` | signed in / Admin | Rename, recolour, reorder, retire |
+| `GET tag-categories` | signed in | Categories with their tags; `exclusive` categories are review workflows, tags ordered by `position` are the steps |
+| `POST tag-categories`, `GET/PATCH tag-categories/{id}` | Admin | Create or reconfigure (`exclusive`, `restricted`, `applies_to_*`) |
+| `GET attributes?entity=` | signed in | Custom field definitions |
+| `POST attributes`, `GET/PATCH attributes/{id}` | Admin | Define fields (key, type and record type fixed once created) |
+
+## Records
+
+The full shapes are in the schema. In short:
+
+- **Case**: `id, title, description, project{id,name}|null,
+  assignee{id,name}|null, created_by{id,name}, created_at, updated_by{id,name},
+  updated_at, version, tags[], attributes{key: value}`, plus
+  `permissions{can_edit, can_delete}` on the detail view.
+- **User**: `id, name, bio, role, is_active, date_joined, has_avatar,
+  avatar_version, tags[]`, and `email`, `attributes` (self and Admins, else
+  null) and `notes` (Admins, else null).
+- **Project**: `id, name, description, is_archived, created_at, updated_at,
+  version, tags[], attributes, members[]` (members on the detail view only).
+- **Tag**: `id, name, color, description, position, is_active,
+  category{id, name, exclusive}|null`.
+- **Custom field values**: text, booleans and choices as JSON; numbers as
+  exact decimal strings (`"4.5"`); dates and date-times in ISO 8601.
+
+## Concurrency
+
+Cases and projects carry a `version` that increases on every change. Send the
+version you loaded as `expected_version`; if someone saved in between, the API
+answers 409 `stale_version` and changes nothing. A `PATCH` that sets fields and
+tags is one transaction: if any part fails, nothing is saved.
+
+## Security design
+
+- **Input.** Request bodies must be JSON; unknown fields are rejected, types
+  and sizes are checked, and the services clean every string (control
+  characters and NUL bytes removed, length capped) before it reaches
+  PostgreSQL. All queries are parameterised by the ORM. Output is JSON, so
+  markup in user text is data, never HTML.
+- **Email as username.** Validated with Django's `EmailValidator`, trimmed,
+  domain lower-cased; uniqueness and login use the HMAC blind index, so the
+  address itself stays encrypted.
+- **Passwords.** Django validators (12+ characters, not common, not numeric,
+  not similar to the email or name), capped at 1024 characters, hashed with
+  Argon2id. Wrong email, wrong password and deactivated account give the same
+  answer, and the hasher runs for unknown emails too, so sign-in does not
+  reveal which accounts exist.
+- **Brute force.** Per client: sign-in 10/min, sign-up 20/hour, plus global
+  anonymous and per-user limits. Per account: 5 failed sign-ins within 15
+  minutes lock that email for 15 minutes (counted in PostgreSQL, keyed by the
+  email's HMAC, so it holds across pods and stores no PII). Limits are
+  configurable (see the README).
+- **Sessions.** HttpOnly, Secure, SameSite=Lax cookies; a new session id on
+  sign-in (no session fixation); CSRF enforced on every unsafe request,
+  including sign-in.
+- **Authorization.** Checked at the edge (permission classes) and again in the
+  service layer, both against a fresh database read.
+- **Privacy.** Email, admin notes and user custom fields are returned only to
+  people allowed to see them; non-Admins cannot search users by email.
+  Unexpected errors are logged by type and view only (no request bodies).
+- **Icons.** Re-encoded to a clean 256x256 PNG, served with
+  `Content-Security-Policy: default-src 'none'; sandbox`.
+
+## Code layout
+
+```
+backend/api/
+  urls.py            routes
+  views/             one module per resource; each view calls one service
+  serializers.py     request checks and response shapes (also the OpenAPI schema)
+  presenters.py      domain objects -> JSON dicts, bulk loaders (no N+1 queries)
+  permissions.py     ActiveUser / CreatorOrAbove / AdminOnly / CsrfProtected
+  authentication.py  session auth that answers 401 when signed out
+  security.py        CSRF enforcement for signed-out endpoints
+  errors.py          the shared error shape
+  tests/             HTTP tests for every endpoint, role and failure mode
+backend/accounts/services/lockout.py   per-account sign-in lockout
+```
+
+Service functions added for the API: `cases.services.edit_case` and
+`deletion_log`, `projects.services.edit_project`,
+`accounts.services.profile.edit_user`, `tagging.services.set_tags`. Each
+edit function saves fields, custom fields and the complete tag set in one
+transaction.
+
+## Assumptions and trade-offs
+
+- **"Working email address" means a valid address format.** Proving an address
+  receives mail needs an email service; `email_verified_at` exists on the user
+  for a verification flow later.
+- **Sign-up reveals that an email is taken** (409 `email_taken`), as most sign-up
+  forms do. Sign-in reveals nothing. Hiding it at sign-up needs email
+  verification first.
+- **Rate limits use a PostgreSQL cache table** (`athena_cache`) so they hold
+  across pods without adding Redis. Each limited request costs one small
+  write; swap `CACHES` for Redis at higher traffic.
+- **Custom number values are strings** so no precision is lost in JavaScript.
+- **Case search needs a query or a filter**; an empty search returns nothing
+  rather than every case.
+- **Case history is readable by every signed-in user**; user history (which
+  contains PII) is Admin-only.

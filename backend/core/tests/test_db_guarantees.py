@@ -104,6 +104,12 @@ def test_empty_case_title_rejected_by_check_constraint(creator):
 def explain(sql, params=()):
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("SET LOCAL enable_seqscan = off")
+        # Without these the planner may pick a full scan of an unrelated
+        # index (e.g. by updated_at) once table statistics change, which
+        # made this check depend on test order. Bitmap scans need a real
+        # index condition, so the plan must use the index under test.
+        cursor.execute("SET LOCAL enable_indexscan = off")
+        cursor.execute("SET LOCAL enable_indexonlyscan = off")
         cursor.execute("EXPLAIN " + sql, params)
         return "\n".join(row[0] for row in cursor.fetchall())
 

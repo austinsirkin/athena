@@ -16,7 +16,7 @@ def project(admin):
     return create_project(admin, name="Cardiology")
 
 
-# --- create -------------------------------------------------------------------------
+# --- create ---------------------------------------------------------------------------
 
 
 def test_creator_creates_a_case_with_everything(admin, creator, reader, project):
@@ -101,7 +101,7 @@ def test_too_many_tags(creator):
         services.create_case(creator, title="x", tags=[f"T{n:010d}" for n in range(51)])
 
 
-# --- update --------------------------------------------------------------------------
+# --- update ---------------------------------------------------------------------------
 
 
 def test_update_tracks_who_when_version_and_diff(creator, make_user, project):
@@ -158,7 +158,7 @@ def test_clearing_project_and_assignee(creator, reader, project):
     assert updated.project is None and updated.assignee is None
 
 
-# --- delete -----------------------------------------------------------------------------
+# --- delete ---------------------------------------------------------------------------
 
 
 def test_admin_delete_logs_and_keeps_history(admin, creator):

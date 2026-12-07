@@ -270,11 +270,11 @@ Messages are safe to show to users. Every error has a stable `code`.
 
 | Area | Functions |
 |---|---|
-| Sign-up and login | `accounts.services.registration.register_user`; Django's `authenticate(username=email, password=...)` works (lookup by blind index) |
-| Users | `accounts.services.profile.update_user`, `roles.change_role`, `avatars.set_avatar / remove_avatar / get_avatar`, `queries.get_user / recent_users / search_users / find_user_by_email` |
-| Cases | `cases.services.create_case / update_case / delete_case / get_case / case_detail / case_history`, `cases.queries.search_cases / recent_cases_for_user / current_cases_for_user` |
-| Projects | `projects.services.create_project / update_project / delete_project / add_member / remove_member / get_project / search_projects / projects_for_user` |
-| Tags | `tagging.services.create_category / update_category / list_categories / create_tag / update_tag / apply_tag / remove_tag / tags_for / search_tags` |
+| Sign-up and login | `accounts.services.registration.register_user`, `accounts.services.lockout`; Django's `authenticate(username=email, password=...)` works (lookup by blind index) |
+| Users | `accounts.services.profile.update_user / edit_user`, `roles.change_role`, `avatars.set_avatar / remove_avatar / get_avatar`, `queries.get_user / recent_users / search_users / find_user_by_email` |
+| Cases | `cases.services.create_case / update_case / edit_case / delete_case / deletion_log / get_case / case_detail / case_history`, `cases.queries.search_cases / recent_cases_for_user / current_cases_for_user` |
+| Projects | `projects.services.create_project / update_project / edit_project / delete_project / add_member / remove_member / get_project / search_projects / projects_for_user` |
+| Tags | `tagging.services.create_category / update_category / list_categories / create_tag / update_tag / apply_tag / remove_tag / set_tags / tags_for / search_tags` |
 | Custom fields | `attributes.services.define_attribute / update_definition / definitions_for / set_attributes / read_values` |
 | History | `audit.services.history(entity_type, public_id)` |
 
