@@ -159,7 +159,7 @@ restore: ## Restore: make restore BACKUP=<file|latest> CONFIRM=yes (replaces DB 
 	CONFIRM=$(CONFIRM) $(BACKUP_ENV) scripts/restore-backup.sh $(or $(BACKUP),latest) $(OVERLAY)/.secrets/backup/identity.txt
 
 # --- Operations -------------------------------------------------------------------
-.PHONY: status logs-app logs-db psql smoke metrics-server
+.PHONY: status logs-app logs-db psql smoke e2e-browser metrics-server
 status: ## Show pods, services and policies
 	$(KUBECTL) get pods,svc,statefulset,deployment,hpa,pdb,networkpolicy,pvc -o wide
 
@@ -174,6 +174,17 @@ psql: ## Open psql inside the database pod (local socket only)
 
 smoke: ## Check HTTPS on 127.0.0.1, DB isolation and encryption in transit/at rest
 	CA_CERT=$(TLS_DIR)/ca.crt scripts/smoke-test.sh $(CLUSTER) $(NAMESPACE)
+
+PLAYWRIGHT_VERSION ?= 1.65.2
+E2E_BASE ?= https://127.0.0.1
+
+e2e-browser: ## Drive the UI in Chromium against the running cluster (needs an EMPTY database)
+	mkdir -p .e2e/screenshots
+	cd .e2e && { [ -f package.json ] || echo '{"private": true}' > package.json; }
+	cd .e2e && [ -d node_modules/playwright ] || npm install --no-save --no-audit --no-fund playwright@$(PLAYWRIGHT_VERSION)
+	cd .e2e && npx playwright install --with-deps chromium
+	NODE_PATH=$(CURDIR)/.e2e/node_modules BASE=$(E2E_BASE) INSECURE_LOCAL_TLS=1 \
+	  OUT=$(CURDIR)/.e2e/screenshots node frontend/e2e/real-api.cjs
 
 metrics-server: ## Install metrics-server so the HPA can act (kind needs --kubelet-insecure-tls)
 	kubectl --context kind-$(CLUSTER) apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml

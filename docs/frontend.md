@@ -190,8 +190,10 @@ password, review workflow and steps, custom fields, a project, creating cases
 with tags and fields, the dashboard, live search by text and id prefix,
 updating a case to the next review step, an edit conflict from a second tab,
 a second user signing up as Reader and being promoted, the last-Admin guard,
-profile and icon upload, deleting a case, and sign-out. Run it against a
-fresh stack on 127.0.0.1:8000. The screenshots in
+profile and icon upload, deleting a case, and sign-out. `make e2e-browser`
+runs it against the kind cluster at https://127.0.0.1 (CI does this on every
+pull request); `BASE=http://127.0.0.1:8000 node frontend/e2e/real-api.cjs`
+runs it against a fresh dev server. The screenshots in
 [docs/screenshots](screenshots) come from that run.
 
 ## Assumptions and trade-offs
@@ -211,7 +213,6 @@ fresh stack on 127.0.0.1:8000. The screenshots in
 ## Not yet done
 
 - Paging beyond the API's list limits (50 cases per search).
-- Running the browser end-to-end check in CI against the kind cluster.
 - Client-side cropping before icon upload (the server already re-encodes).
 - History lines for a changed project or assignee show the record's id rather
   than its name (the API's diff stores ids).

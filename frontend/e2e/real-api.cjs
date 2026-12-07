@@ -1,25 +1,38 @@
 /**
  * Browser end-to-end check of the UI against the real API.
  *
- * Needs a running stack with an EMPTY database at http://127.0.0.1:8000
- * (the first sign-up becomes the Admin), then: node frontend/e2e/real-api.cjs
- * Optional: DSF=2 for retina screenshots, written to OUT (default /tmp/athena-e2e).
+ * Needs a running stack with an EMPTY database (the first sign-up becomes the
+ * Admin), then: node frontend/e2e/real-api.cjs
+ *
+ * BASE   app URL (default http://127.0.0.1:8000, a Django dev server).
+ *        For the kind cluster use BASE=https://127.0.0.1.
+ * INSECURE_LOCAL_TLS=1  accept the local CA's certificate without installing
+ *        it. Only honoured for loopback addresses; `make smoke` already
+ *        verifies that certificate against the CA.
+ * DSF=2  retina screenshots, written to OUT (default /tmp/athena-e2e).
+ *
+ * Fails on any uncaught page error and any 5xx from the API.
  */
 const { chromium } = require('playwright');
 const assert = require('assert');
 (async () => {
   const browser = await chromium.launch();
-  const base = 'http://127.0.0.1:8000';
+  const base = (process.env.BASE || 'http://127.0.0.1:8000').replace(/\/$/, '');
+  const host = new URL(base).hostname;
+  const ignoreHTTPSErrors = process.env.INSECURE_LOCAL_TLS === '1' && ['127.0.0.1', 'localhost', '[::1]'].includes(host);
+  if (process.env.INSECURE_LOCAL_TLS === '1' && !ignoreHTTPSErrors) throw new Error('INSECURE_LOCAL_TLS is only allowed for loopback hosts');
+  const ctxOpts = { ignoreHTTPSErrors };
   const out = process.env.OUT || '/tmp/athena-e2e';
   require('fs').mkdirSync(out, { recursive: true });
   const dsf = Number(process.env.DSF || 1);
-  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: dsf });
+  const ctx = await browser.newContext({ ...ctxOpts, viewport: { width: 1360, height: 860 }, deviceScaleFactor: dsf });
   const page = await ctx.newPage();
   const errors = [];
   const bad = [];
-  page.on('pageerror', e => errors.push(String(e)));
+  const fatal = [];
+  page.on('pageerror', e => { errors.push(String(e)); fatal.push(String(e)); });
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('response', r => { if (r.url().includes('/api/') && r.status() >= 400) bad.push(`${r.request().method()} ${r.url()} ${r.status()}`); });
+  page.on('response', r => { if (r.url().includes('/api/') && r.status() >= 400) bad.push(`${r.request().method()} ${r.url()} ${r.status()}`); if (r.url().includes('/api/') && r.status() >= 500) fatal.push(`${r.url()} ${r.status()}`); });
   const step = async (name, fn) => { process.stdout.write(name + '... '); await fn(); console.log('ok'); };
 
   await step('signed-out redirect', async () => {
@@ -38,7 +51,7 @@ const assert = require('assert');
     await page.waitForSelector('text=Permissions');
   });
   await step('wrong-password message from API', async () => {
-    const c2 = await browser.newContext(); const p2 = await c2.newPage();
+    const c2 = await browser.newContext(ctxOpts); const p2 = await c2.newPage();
     await p2.goto(base + '/login');
     await p2.fill('input[name=email]', 'avery@athena.test');
     await p2.fill('input[name=password]', 'wrong-password-123');
@@ -158,7 +171,7 @@ const assert = require('assert');
     await page.waitForFunction(() => document.querySelector('main input.input')?.value === 'Changed elsewhere');
   });
   await step('second user signs up as Reader; admin promotes', async () => {
-    const c2 = await browser.newContext({ viewport: { width: 1360, height: 860 } }); const p2 = await c2.newPage();
+    const c2 = await browser.newContext({ ...ctxOpts, viewport: { width: 1360, height: 860 } }); const p2 = await c2.newPage();
     await p2.goto(base + '/signup');
     await p2.fill('input[name=name]', 'Riley Reader');
     await p2.fill('input[name=email]', 'riley@athena.test');
@@ -217,4 +230,6 @@ const assert = require('assert');
   console.log('console errors:', JSON.stringify(errors));
   console.log('4xx/5xx api responses:', JSON.stringify(bad));
   await browser.close();
+  assert.deepStrictEqual(fatal, [], 'uncaught page errors or API 5xx responses');
+  console.log('PASSED');
 })().catch(e => { console.error('FAILED', e.message.split('\n').slice(0, 6).join('\n')); process.exit(1); });

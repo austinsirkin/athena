@@ -63,6 +63,19 @@ jobs:
         run: make up
       - name: Smoke test (127.0.0.1, NetworkPolicy isolation)
         run: make smoke
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Browser run through the UI against the real API and database
+        # Runs while the database is still empty: the first sign-up becomes Admin.
+        run: make e2e-browser
+      - name: Upload browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: e2e-browser-screenshots
+          path: .e2e/screenshots
+          if-no-files-found: ignore
       - name: Stop and start app and database individually
         run: |
           make stop-app

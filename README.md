@@ -1,22 +1,29 @@
 # Athena
 
-Athena is a case management web application: Django 5.2 + Django REST Framework
-on PostgreSQL, with a React + TypeScript front end, packaged as two containers
-and run on Kubernetes.
+Athena is a clinical case management web application. Staff create and track
+cases, move them through review steps that an Admin names, tag and search them,
+and see who changed what in each case's history. It is built with Django 5.2 +
+Django REST Framework on PostgreSQL, a React + TypeScript front end, and runs
+as two containers (`athena_app`, `athena_db`) on Kubernetes.
 
-This README covers the platform layer: the containers, the Kubernetes stack,
-and how to build, run and test them. The database schema, PII encryption,
-search and the service layer are described in
-[docs/data-model.md](docs/data-model.md). The REST API, sign-in and its
-security design are described in [docs/api.md](docs/api.md), with the OpenAPI
-schema in [docs/openapi.json](docs/openapi.json).
+This README is the guide to running and testing the whole app. Each layer has
+a detailed design document:
+
+| Document | Covers |
+|---|---|
+| [docs/data-model.md](docs/data-model.md) | Schema, roles, tags and review steps, custom fields, PII encryption, search, history, service layer |
+| [docs/api.md](docs/api.md) | REST API under `/api/v1/`, sign-in and its security design, errors, concurrency. Schema: [docs/openapi.json](docs/openapi.json) |
+| [docs/frontend.md](docs/frontend.md) | Pages, design, API client, accessibility, front-end tests. Screenshots in [docs/screenshots](docs/screenshots) |
 
 ## Contents
 
+- [What Athena does](#what-athena-does)
 - [Architecture](#architecture)
 - [Repository layout](#repository-layout)
 - [Prerequisites](#prerequisites)
 - [Quick start](#quick-start)
+- [Using Athena](#using-athena)
+- [Developing without the cluster](#developing-without-the-cluster)
 - [Everyday commands](#everyday-commands)
 - [Configuration](#configuration)
 - [Security](#security)
@@ -28,6 +35,26 @@ schema in [docs/openapi.json](docs/openapi.json).
 - [Extending the platform](#extending-the-platform)
 - [Assumptions and trade-offs](#assumptions-and-trade-offs)
 - [Not yet done](#not-yet-done)
+
+## What Athena does
+
+- **Cases.** Create, view, update and delete cases with a title, description,
+  project, assignee, tags and Admin-defined custom fields. Every case gets a
+  short public id (for example `C7M2Q9XK4TB`) that never changes.
+- **Review steps.** An Admin creates a workflow (an exclusive tag category such
+  as "Review") and names its ordered steps ("Triage", "Clinical review",
+  "Approved"). A case is at exactly one step at a time; the database enforces it.
+- **Status and history.** The case page shows the current step, tags and
+  fields, and an append-only history of every change and who made it.
+- **Search.** Live search over case titles, descriptions and ids, and over
+  people by part of their name, while their names stay encrypted at rest.
+- **Roles.** Reader (read), Creator (create and update cases), Admin
+  (everything, including deleting cases, roles, projects, tags and custom
+  fields). The first account to sign up becomes the Admin.
+- **Admin editing.** Admins can edit every field of cases, users and projects
+  except the immutable public id.
+- **Safe concurrent editing.** Saving a case that someone else changed in the
+  meantime is refused with a clear message instead of silently overwriting.
 
 ## Architecture
 
@@ -80,9 +107,11 @@ backend/                 Django project
   tagging/               tag categories (incl. exclusive workflow steps) and tags
   attributes/            Admin-defined custom fields (EAV)
   audit/                 append-only change history
+  api/                   REST API: views, serializers, permissions, error shape, OpenAPI
   requirements/          hash-locked exports of uv.lock (prod, dev)
   gunicorn.conf.py
-frontend/                React + TypeScript (Vite, Vitest)
+frontend/                React + TypeScript (Vite, Vitest); e2e/ holds the browser run
+docs/                    design documents, OpenAPI schema, screenshots
 docker/app/Dockerfile    athena_app: node build → python deps → runtime (+ test target)
 docker/db/               athena_db: Dockerfile, postgresql.conf, pg_hba.conf, initdb, TLS entrypoint, backup script
 infra/k8s/base/          namespace, network policies, db, app, migrate job, backup CronJob (kustomize)
@@ -124,6 +153,37 @@ on Linux: copy it to `/usr/local/share/ca-certificates/athena.crt` and run
 
 Port 443 on 127.0.0.1 must be free. To use another port, change `hostPort` in
 `infra/kind/cluster.yaml` before creating the cluster.
+
+## Using Athena
+
+1. Open <https://127.0.0.1/> and choose **Create an account**. The first
+   account becomes the Admin; later sign-ups start as Readers.
+2. Under **Tags & review steps**, create a workflow (for example "Review")
+   and add its steps in order. Add free tags such as "Urgent" if you want them.
+3. Under **Custom fields**, add any extra case fields (text, number, date,
+   choice, and so on).
+4. Create a project, then **Create case**. Pick the assignee, the first review
+   step, tags and custom field values.
+5. Open the case and choose **Update case** to move it to the next step. The
+   history at the bottom of the page records each change.
+6. Under **Permissions** (account menu), promote other people to Creator or
+   Admin. The last Admin cannot be demoted.
+
+The same flow is automated end to end by `make e2e-browser`
+(see [Testing](#testing)).
+
+## Developing without the cluster
+
+- **UI only, no backend:** `cd frontend && npm ci && npm run dev:mock` runs the
+  UI with an in-memory API and demo accounts (see
+  [docs/frontend.md](docs/frontend.md#running-it)).
+- **UI against a Django dev server:** `npm run dev` proxies `/api` to
+  `127.0.0.1:8000`. The backend needs PostgreSQL over mutual TLS even in
+  development; the quickest way to get one is the `athena_db` image with
+  certificates from `scripts/gen-certs.sh`, as `scripts/test-backend.sh` does.
+- **Backend tests** always run against a real `athena_db` container:
+  `make test-backend`. Extra pytest arguments pass through, for example
+  `scripts/test-backend.sh -k cases`.
 
 ## Everyday commands
 
@@ -396,11 +456,15 @@ cloud storage.
 | Infrastructure | `make test-infra` | Backups: encrypted (no `PGDMP` header or plaintext marker in the file), checksum matches, decrypts only with the right key, full backup → drop → restore round trip, retention, the backup role cannot write, and bad configuration or a rejected login leaves no file behind. Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
 | End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published. Then forces a certificate renewal and checks the app and database serve the new certificates with no pod restarted, and backs up, drops a table, restores it and checks the data came back |
 | API | part of `make test-backend` | Every endpoint over HTTP: sign-up, sign-in, CSRF, lockout and rate limits, every role against every route, privacy of user fields, validation and conflict errors, optimistic concurrency, search, dashboard, review workflows, icons, the error shape, and that the committed OpenAPI schema matches the code |
+| Browser | `make e2e-browser` (after `make up`, on an empty database) | Drives the built UI in Chromium against the real API and database at https://127.0.0.1: first sign-up becomes Admin, wrong-password message, review workflow and steps, custom fields, project, two cases, live search by text and by id, moving a case to the next step with history, the stale-edit conflict, a second user signing up as Reader and being promoted, last-Admin protection, profile picture upload, delete, sign-out. Fails on any page error or API 5xx. Screenshots go to `.e2e/screenshots` |
 | Lint | `make lint` | Ruff, and OpenAPI drift check (`make openapi` regenerates the schema) |
 
-CI (`.github/workflows/ci.yml`) runs all of these on every pull request,
-including the end-to-end suite on a kind cluster, then stops and restarts the
-app and database individually and runs the smoke test again.
+CI (`.github/workflows/ci.yml`) runs all of these on every pull request.
+The kind job builds the images, deploys, runs the smoke test, runs the browser
+suite against the fresh cluster (screenshots are kept as a build artifact),
+stops and restarts the app and database individually, forces a certificate
+renewal, and does a backup, drop and restore round trip, re-running the smoke
+test after each.
 
 ## Extending the platform
 
@@ -446,8 +510,18 @@ app and database individually and runs the smoke test again.
 
 ## Not yet done
 
+- **Completing the review workflow.** Review steps exist and are enforced one
+  at a time per case, but there are no transition rules yet (any step can
+  follow any other), and nothing yet blocks marking a case complete before it
+  has been reviewed and approved. Both fit as service functions that inspect
+  the case's workflow tag (see [docs/data-model.md](docs/data-model.md#tags-and-workflows)).
+  The case page also has no one-click "next step" button yet; the API's
+  `POST cases/{id}/tags` is ready for it.
 - Email verification, password reset and password change (need an email
   service), and multi-factor sign-in.
+- Paging beyond the API's list limits (50 cases per search).
+- History lines for a changed project or assignee show the record's id rather
+  than its name.
 - Point-in-time recovery (continuous WAL archiving); today's backups are
   nightly logical dumps.
 - Shipping backups off the node automatically (today: `make backup-fetch`).

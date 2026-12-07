@@ -29,3 +29,6 @@ frontend/dist-mock/
 
 # Fetched backups (encrypted, but large and not source)
 /backups/
+
+# Browser end-to-end run (Playwright install and screenshots)
+.e2e/
