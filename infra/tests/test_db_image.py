@@ -502,8 +502,7 @@ def test_backup_and_restore_round_trip(database, backup_volumes, backups_dir, ba
         "athena_app",
         APP_PW,
         "athena_db",
-        "CREATE TABLE restore_probe (note text); "
-        f"INSERT INTO restore_probe VALUES ('{marker}')",
+        f"CREATE TABLE restore_probe (note text); INSERT INTO restore_probe VALUES ('{marker}')",
     )
     assert setup.returncode == 0, setup.stderr
     try:
