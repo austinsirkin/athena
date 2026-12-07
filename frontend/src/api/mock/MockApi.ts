@@ -898,13 +898,12 @@ export class MockApi implements AthenaApi {
     if (name && [...this.tags.values()].some((t) => t.categoryId === categoryId && t.name.toLowerCase() === name.toLowerCase()))
       errors.name = ["A tag with this name already exists here."];
     if (Object.keys(errors).length) throw validation(errors);
-    const siblings = [...this.tags.values()].filter((t) => t.categoryId === categoryId);
     const tag: StoredTag = {
       id: newPublicId("T"),
       name,
       color: color.toUpperCase(),
       description: input.description ?? "",
-      position: input.position ?? siblings.length,
+      position: input.position ?? 0, // the API defaults to 0 too
       is_active: true,
       categoryId,
     };

@@ -105,7 +105,22 @@ function TagRow({ tag, index, siblings, onChanged }: { tag: Tag; index: number; 
   );
 }
 
-function AddTagForm({ categoryId, label, onAdded }: { categoryId: string | null; label: string; onAdded(): void }) {
+/** Position after the last existing tag, so new steps are added at the end. */
+export function nextPosition(siblings: Tag[]): number {
+  return siblings.reduce((max, t) => Math.max(max, t.position + 1), 0);
+}
+
+function AddTagForm({
+  categoryId,
+  label,
+  position,
+  onAdded,
+}: {
+  categoryId: string | null;
+  label: string;
+  position: number;
+  onAdded(): void;
+}) {
   const api = useApi();
   const [name, setName] = useState("");
   const [color, setColor] = useState(DEFAULT_COLOR);
@@ -113,7 +128,7 @@ function AddTagForm({ categoryId, label, onAdded }: { categoryId: string | null;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    const ok = await run(() => api.createTag({ name: name.trim(), color, category: categoryId }));
+    const ok = await run(() => api.createTag({ name: name.trim(), color, category: categoryId, position }));
     if (ok) {
       setName("");
       onAdded();
@@ -250,7 +265,7 @@ export function TagsAdminPage() {
             ) : (
               <p className="muted">None yet.</p>
             )}
-            <AddTagForm categoryId={category.id} label={category.exclusive ? "New step" : "New tag"} onAdded={reload} />
+            <AddTagForm categoryId={category.id} label={category.exclusive ? "New step" : "New tag"} position={nextPosition(steps)} onAdded={reload} />
           </section>
         );
       })}
@@ -266,7 +281,7 @@ export function TagsAdminPage() {
         ) : (
           <p className="muted">None yet.</p>
         )}
-        <AddTagForm categoryId={null} label="New free tag" onAdded={reload} />
+        <AddTagForm categoryId={null} label="New free tag" position={nextPosition(freeTags)} onAdded={reload} />
       </section>
       <NewCategoryForm onCreated={reload} />
     </section>

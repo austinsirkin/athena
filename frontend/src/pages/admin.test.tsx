@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/errors";
 import { PASSWORD, makeWorld, renderApp, signedIn } from "../test/utils";
 import { keyFromLabel, parseChoices } from "./FieldsAdminPage";
-import { reorder } from "./TagsAdminPage";
+import { nextPosition, reorder } from "./TagsAdminPage";
 
 function rowFor(name: string) {
   return screen.getByRole("link", { name }).closest("li")!;
@@ -137,6 +137,25 @@ describe("Tags & review steps", () => {
     await user.type(await screen.findByLabelText("New free tag"), "urgent");
     await user.click(screen.getAllByRole("button", { name: "Add" }).at(-1)!);
     expect(await screen.findByText("A tag with this name already exists here.")).toBeInTheDocument();
+  });
+
+  it("adds new steps after the last one, even when the API defaults position to 0", async () => {
+    const world = makeWorld();
+    signedIn(world, "admin");
+    await world.api.createCategory({ name: "Review", exclusive: true, restricted: false, applies_to_cases: true, applies_to_users: false, applies_to_projects: false });
+    const { user } = renderApp(world.api, "/admin/tags");
+    for (const step of ["Triage", "Clinical review", "Approved"]) {
+      await user.type(await screen.findByLabelText("New step"), step);
+      await user.click(screen.getAllByRole("button", { name: "Add" })[0]!);
+      await screen.findByDisplayValue(step);
+    }
+    const [category] = await world.api.listCategories();
+    expect(category!.tags.map((t) => [t.name, t.position])).toEqual([
+      ["Triage", 0],
+      ["Clinical review", 1],
+      ["Approved", 2],
+    ]);
+    expect(nextPosition([])).toBe(0);
   });
 
   it("computes reorder changes", () => {
