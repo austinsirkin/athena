@@ -25,3 +25,4 @@ frontend/dist/
 Thumbs.db
 desktop.ini
 *.swp
+frontend/dist-mock/

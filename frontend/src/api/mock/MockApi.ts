@@ -163,6 +163,13 @@ export class MockApi implements AthenaApi {
     });
   }
 
+  private recordTagChanges(entity: EntityType, id: string, before: string[], after: string[], version: number) {
+    for (const tagId of before.filter((t) => !after.includes(t)))
+      this.record(entity, id, "untagged", version, { name: this.tags.get(tagId)?.name ?? tagId, tag: tagId });
+    for (const tagId of after.filter((t) => !before.includes(t)))
+      this.record(entity, id, "tagged", version, { name: this.tags.get(tagId)?.name ?? tagId, tag: tagId });
+  }
+
   private toTag(tag: StoredTag): Tag {
     const category = tag.categoryId ? this.categories.get(tag.categoryId) : undefined;
     const { categoryId: _ignored, ...rest } = tag;
@@ -525,7 +532,8 @@ export class MockApi implements AthenaApi {
       tagIds: [...new Set(input.tags)],
     };
     this.cases.set(c.id, c);
-    this.record("case", c.id, "created", 1);
+    this.record("case", c.id, "created", 1, { title: { from: null, to: title } });
+    this.recordTagChanges("case", c.id, [], c.tagIds, 1);
     return this.toCase(c, me);
   }
 
@@ -558,14 +566,11 @@ export class MockApi implements AthenaApi {
     next.updated_at = this.timestamp();
     next.updated_by = this.ref(me);
     this.cases.set(id, next);
-    if (changes.tagIds) {
-      changes.tags = {
-        from: this.tagsFor(current.tagIds).map((t) => t.name),
-        to: this.tagsFor(next.tagIds).map((t) => t.name),
-      };
-      delete changes.tagIds;
-    }
-    this.record("case", id, "updated", next.version, changes);
+    // Like the API: field changes are one "updated" event, tag changes are
+    // separate "untagged"/"tagged" events carrying {name, tag}.
+    delete changes.tagIds;
+    if (Object.keys(changes).length) this.record("case", id, "updated", next.version, changes);
+    this.recordTagChanges("case", id, current.tagIds, next.tagIds, next.version);
     return this.toCase(next, me);
   }
 

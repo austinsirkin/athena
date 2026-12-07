@@ -9,7 +9,8 @@ import { AttributeList } from "../components/AttributeFields";
 import { ConfirmButton } from "../components/ConfirmButton";
 import { ErrorState, Notice, Spinner } from "../components/Feedback";
 import { TagList } from "../components/TagChip";
-import { displayValue, formatDateTime } from "../lib/format";
+import { formatDateTime } from "../lib/format";
+import { changeLines, describeAction } from "../lib/history";
 import { isNotFound, useAsync } from "../lib/hooks";
 import { NotFoundPage } from "./ErrorPages";
 
@@ -24,16 +25,16 @@ function CaseHistory({ id, version }: { id: string; version: number }) {
       {state.data.map((event, i) => (
         <li key={`${event.occurred_at}-${i}`}>
           <p>
-            <strong>{event.actor?.name ?? "System"}</strong> {event.action.replace(/_/g, " ")}{" "}
+            <strong>{event.actor?.name ?? "System"}</strong> {describeAction(event)}{" "}
             <time dateTime={event.occurred_at} className="muted">
               {formatDateTime(event.occurred_at)}
             </time>
           </p>
-          {Object.keys(event.changes).length > 0 && (
+          {changeLines(event).length > 0 && (
             <ul className="history__changes">
-              {Object.entries(event.changes).map(([field, change]) => (
-                <li key={field}>
-                  <span className="mono">{field}</span>: {displayValue(change.from)} → {displayValue(change.to)}
+              {changeLines(event).map((line) => (
+                <li key={line.field}>
+                  <span className="mono">{line.field}</span>: {line.text}
                 </li>
               ))}
             </ul>

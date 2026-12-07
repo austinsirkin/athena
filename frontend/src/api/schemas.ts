@@ -188,8 +188,13 @@ export const auditEventSchema = z.object({
   actor: userRefSchema.nullable(),
   occurred_at: timestamp,
   version: z.number().nullable().optional().default(null),
+  /**
+   * Field diffs are `{field: {from, to}}`; custom fields nest one level
+   * deeper (`attributes: {key: {from, to}}`); tag events carry
+   * `{name, tag}`. Kept loose so new event shapes never break the page.
+   */
   changes: z
-    .record(z.string(), z.object({ from: z.unknown(), to: z.unknown() }))
+    .record(z.string(), z.unknown())
     .nullable()
     .optional()
     .transform((v) => v ?? {}),

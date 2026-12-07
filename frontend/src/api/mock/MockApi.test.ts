@@ -73,6 +73,21 @@ describe("case permissions", () => {
     const history = await api.history("case", c.id);
     expect(history.map((e) => e.action)).toEqual(["deleted", "created"]);
   });
+
+  it("records tag changes as tagged/untagged events, like the API", async () => {
+    api.signInAs(admin);
+    const a = await api.createTag({ name: "A" });
+    const b = await api.createTag({ name: "B" });
+    const c = await api.createCase({ ...blank, tags: [a.id] });
+    await api.updateCase(c.id, { tags: [b.id], expected_version: 1 });
+    const history = await api.history("case", c.id);
+    expect(history.map((e) => [e.action, e.changes.name])).toEqual([
+      ["tagged", "B"],
+      ["untagged", "A"],
+      ["tagged", "A"],
+      ["created", undefined],
+    ]);
+  });
 });
 
 describe("case data integrity", () => {

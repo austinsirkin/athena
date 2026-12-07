@@ -133,6 +133,20 @@ describe("HttpApi", () => {
     await expect(api.me()).rejects.toMatchObject({ kind: "invalid_response" });
   });
 
+  it("accepts every history event shape the API sends", async () => {
+    const events = [
+      { action: "tagged", actor: { id: "U0000000001", name: "A" }, occurred_at: "t", version: 3, changes: { name: "Clinical review", tag: "T1" } },
+      { action: "updated", actor: { id: "U0000000001", name: "A" }, occurred_at: "t", version: 2, changes: { title: { from: "a", to: "b" } } },
+      { action: "created", actor: null, occurred_at: "t", version: 1, changes: { attributes: { dose: { from: null, to: "2.50" } } } },
+      { action: "deleted", actor: null, occurred_at: "t", version: null, changes: null },
+    ];
+    const { api, fetchImpl } = client([json({ results: events })]);
+    const parsed = await api.history("case", "C0000000001");
+    expect(parsed).toHaveLength(4);
+    expect(parsed[3]!.changes).toEqual({});
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/v1/cases/C0000000001/history");
+  });
+
   it("unwraps list results", async () => {
     const { api, fetchImpl } = client([json({ results: [tag] })]);
     await expect(api.searchTags({ applies_to: "case" })).resolves.toEqual([tag]);

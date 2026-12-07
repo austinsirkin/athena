@@ -301,7 +301,7 @@ nodes). Sensitive fields remain encrypted by the application either way.
 | Suite | Command | What it covers |
 |---|---|---|
 | Backend | `make test-backend` | Runs pytest inside the `athena_app` test image against a real `athena_db` container over mutual TLS: the connection is TLS 1.3 with a client certificate; plaintext, missing client certificate and host-name mismatch are all refused; encryption-key validation; HTTPS-only Gunicorn config; env parsing (every failure path), database config, health and migration checks (success, DB down, unexpected errors, pending migrations), probe endpoints, SPA fallback, security headers, `wait_for_db` retries, settings refusing unsafe configuration |
-| Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
+| Front end | `make test-frontend` | TypeScript type-check and Vitest: the API client and every failure mode, the mock API's business rules, validation, and every page against the real routes (see [docs/frontend.md](docs/frontend.md#tests)) |
 | Infrastructure | `make test-infra` | Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
 | End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published |
 | Lint | `make lint` | Ruff |
@@ -323,7 +323,9 @@ app and database individually and runs the smoke test again.
   Everything outside `/api/`, `/admin/`, `/static/` and `/media/` serves the
   React app, so client-side routes work on reload.
 - **Front end** builds with Vite to `/static/`. In development, `npm run dev`
-  proxies `/api` to a Django dev server on 127.0.0.1:8000.
+  proxies `/api` to a Django dev server on 127.0.0.1:8000, and
+  `npm run dev:mock` runs the UI with an in-memory API and demo data. Pages,
+  design, security and tests are described in [docs/frontend.md](docs/frontend.md).
 - **User images** (such as profile pictures): pods share no filesystem, so
   store them in PostgreSQL or in S3-compatible object storage, not on local
   disk.
