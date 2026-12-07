@@ -20,6 +20,7 @@ search and the service layer are described in
 - [Configuration](#configuration)
 - [Security](#security)
 - [Encryption](#encryption)
+- [Backups and restore](#backups-and-restore)
 - [Scalability and resilience](#scalability-and-resilience)
 - [Testing](#testing)
 - [Extending the platform](#extending-the-platform)
@@ -47,12 +48,13 @@ search and the service layer are described in
        │ PostgreSQL 18, PVC 5Gi          │  Service athena-db (ClusterIP only)
        └─────────────────────────────────┘
        Job athena-migrate runs `manage.py migrate` on each deploy.
+       CronJob athena-backup writes age-encrypted dumps nightly to a PVC.
 ```
 
 | Image        | Base                                   | Contents                                                                 |
 |--------------|----------------------------------------|--------------------------------------------------------------------------|
 | `athena_app` | `python:3.14-slim-trixie` (Debian 13)  | Python 3.14, Django 5.2.17, DRF, psycopg 3, Gunicorn, WhiteNoise, built React app |
-| `athena_db`  | `postgres:18.7-trixie` (Debian 13)     | PostgreSQL 18 with `pg_trgm`, `btree_gin`, `citext`, `pg_stat_statements`, hardened config |
+| `athena_db`  | `postgres:18.7-trixie` (Debian 13)     | PostgreSQL 18 with `pg_trgm`, `btree_gin`, `citext`, `pg_stat_statements`, hardened config, `age` and the backup script |
 
 Base images are pinned by digest. Python dependencies are installed from a
 hash-locked requirements file, and npm dependencies from `package-lock.json`.
@@ -80,8 +82,8 @@ backend/                 Django project
   gunicorn.conf.py
 frontend/                React + TypeScript (Vite, Vitest)
 docker/app/Dockerfile    athena_app: node build → python deps → runtime (+ test target)
-docker/db/               athena_db: Dockerfile, postgresql.conf, pg_hba.conf, initdb script
-infra/k8s/base/          namespace, network policies, db, app, migrate job (kustomize)
+docker/db/               athena_db: Dockerfile, postgresql.conf, pg_hba.conf, initdb, TLS entrypoint, backup script
+infra/k8s/base/          namespace, network policies, db, app, migrate job, backup CronJob (kustomize)
 infra/k8s/overlays/local local cluster: image tags, generated secrets, NodePort
 infra/k8s/components/    optional Gateway API exposure
 infra/kind/cluster.yaml  kind cluster: HTTPS on 127.0.0.1:443, Secrets encrypted in etcd
@@ -136,6 +138,9 @@ Run `make help` for the full list.
 | `make status` | Pods, services, policies, volumes |
 | `make logs-app` / `make logs-db` | Follow logs |
 | `make psql` | psql inside the database pod (local socket, not over the network) |
+| `make backup` / `make backups` | Run an encrypted backup now / list backups |
+| `make backup-fetch` | Copy the encrypted backups to `./backups` |
+| `make restore BACKUP=latest CONFIRM=yes` | Restore a backup (replaces the database contents) |
 | `make test` | Every test suite |
 | `make cluster-down` | Delete the cluster **and its data** |
 
@@ -157,7 +162,10 @@ never stored in an image layer.
 |---|---|---|
 | `db.env` | `POSTGRES_PASSWORD` (superuser), `ATHENA_APP_DB_PASSWORD` | `athena-db` |
 | `app.env` | `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD` (same as `ATHENA_APP_DB_PASSWORD`), `ATHENA_FIELD_ENCRYPTION_KEYS`, `ATHENA_SEARCH_HMAC_KEY` | `athena-app`, `athena-migrate` |
-| `tls/` | local CA, database server certificate, app client certificate for the database, app HTTPS certificate (`scripts/gen-certs.sh`) | all |
+| `db.env` (cont.) | `ATHENA_BACKUP_DB_PASSWORD` | `athena-db`, `athena-backup` |
+| `tls/` | local CA, database server certificate, client certificates for the app and the backup job, app HTTPS certificate (`scripts/gen-certs.sh`) | all |
+| `backup/identity.txt` | **private** age key that decrypts backups; never sent to the cluster | you, when restoring |
+| `backup/recipients.txt` | public age key; becomes the `athena-backup-recipients` ConfigMap | `athena-backup` |
 
 `make cluster-up` also writes `infra/kind/.secrets/encryption-config.yaml`,
 the key the API server uses to encrypt Secrets in etcd.
@@ -253,6 +261,7 @@ everywhere and sensitive fields are encrypted at rest.
 | App ↔ database | Mutual TLS 1.3. The app verifies the server's certificate and host name (`verify-full`) and presents its own client certificate; the server requires both the certificate and the password. | `pg_hba.conf` (`hostssl … clientcert=verify-full`), production settings refuse any other `sslmode` |
 | PII and secrets in the database | Field-level encryption (Fernet: AES-128-CBC + HMAC-SHA256) with keys from `ATHENA_FIELD_ENCRYPTION_KEYS`; searchable through keyed hashes (`ATHENA_SEARCH_HMAC_KEY`). Passwords are hashed, never stored. | `backend/core/crypto.py`, `backend/core/fields.py`; see [docs/data-model.md](docs/data-model.md#pii-encryption) |
 | Kubernetes Secrets (passwords, keys, certificates) | Encrypted in etcd by the API server (secretbox: XSalsa20-Poly1305) | `infra/kind/cluster.yaml`, verified by `make smoke` |
+| Database backups | age (X25519 + ChaCha20-Poly1305) to a public key; the private key never enters the cluster; `pg_dump` is piped into `age`, so no plaintext touches disk | `docker/db/athena-backup.sh` |
 | Secret files on your machine | Mode 600 in git-ignored directories | `scripts/gen-*.sh` |
 
 **Key management.** All keys are generated locally with `openssl` and stored
@@ -272,6 +281,41 @@ On a laptop, the database volume lives on your disk, so turn on full-disk
 encryption (FileVault, BitLocker or LUKS). In any shared environment, use an
 encrypted StorageClass (cloud volumes encrypted with a KMS key, or LUKS on the
 nodes). Sensitive fields remain encrypted by the application either way.
+
+## Backups and restore
+
+A CronJob (`athena-backup`, 02:00 UTC daily) takes a logical backup of
+`athena_db`:
+
+- It connects as `athena_backup`, a **read-only** role (`pg_read_all_data`,
+  read-only transactions) over the same mutual TLS as the app, with its own
+  client certificate.
+- `pg_dump` output is piped straight into `age`, encrypted to the public key
+  in `.secrets/backup/recipients.txt`. Nothing unencrypted is ever written.
+- Each backup gets a SHA-256 checksum. Files are written under a temporary
+  name and renamed when complete, so a failed run leaves nothing behind.
+- The newest 14 backups are kept on the `athena-backups` volume.
+
+The **private key** (`infra/k8s/overlays/local/.secrets/backup/identity.txt`)
+is the only way to read a backup. It stays on your machine and never enters
+the cluster, so someone who compromises the cluster still cannot read the
+backups. Keep a copy of it somewhere safe. Without it, the backups cannot be
+restored.
+
+`make restore BACKUP=<file|latest> CONFIRM=yes`:
+1. checks the backup's checksum,
+2. scales the app to zero,
+3. streams the encrypted file out of the cluster, decrypts it on your machine
+   and streams it into `pg_restore` in the database pod,
+4. scales the app back up.
+
+Plaintext only ever exists in the pipe. The restore runs in a single
+transaction, so a failed restore changes nothing. CI runs a full backup,
+drop and restore cycle on every pull request.
+
+`make backup-fetch` copies the encrypted files to `./backups` (ignored by git)
+after checking their checksums. They are safe to keep anywhere, including
+cloud storage.
 
 ## Scalability and resilience
 
@@ -302,8 +346,8 @@ nodes). Sensitive fields remain encrypted by the application either way.
 |---|---|---|
 | Backend | `make test-backend` | Runs pytest inside the `athena_app` test image against a real `athena_db` container over mutual TLS: the connection is TLS 1.3 with a client certificate; plaintext, missing client certificate and host-name mismatch are all refused; encryption-key validation; HTTPS-only Gunicorn config; env parsing (every failure path), database config, health and migration checks (success, DB down, unexpected errors, pending migrations), probe endpoints, SPA fallback, security headers, `wait_for_db` retries, settings refusing unsafe configuration |
 | Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
-| Infrastructure | `make test-infra` | Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
-| End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published |
+| Infrastructure | `make test-infra` | Backups: encrypted (no `PGDMP` header or plaintext marker in the file), checksum matches, decrypts only with the right key, full backup → drop → restore round trip, retention, the backup role cannot write, and bad configuration or a rejected login leaves no file behind. Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
+| End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published. Then backs up, drops a table, restores it and checks the data came back |
 | Lint | `make lint` | Ruff |
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request,
@@ -351,9 +395,9 @@ app and database individually and runs the smoke test again.
 
 ## Not yet done
 
-- Automated database backups. When added they must be encrypted (for
-  example an operator's WAL archiving to encrypted object storage, or
-  `pg_dump` piped through `age`).
+- Point-in-time recovery (continuous WAL archiving); today's backups are
+  nightly logical dumps.
+- Shipping backups off the node automatically (today: `make backup-fetch`).
 - Automatic certificate rotation (cert-manager).
 - Image signing and vulnerability scanning in CI.
 - A production overlay that pulls images from a registry and reads secrets

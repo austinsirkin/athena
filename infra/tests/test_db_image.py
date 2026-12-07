@@ -4,6 +4,7 @@ Build first:  docker build -t athena_db:test docker/db
 Override the tag with ATHENA_DB_IMAGE.
 """
 
+import hashlib
 import io
 import os
 import shutil
@@ -16,6 +17,7 @@ import pytest
 
 IMAGE = os.environ.get("ATHENA_DB_IMAGE", "athena_db:test")
 APP_PW = "app-password-for-tests-0123456789"
+BACKUP_PW = "backup-password-for-tests-012345"
 SUPER_PW = "superuser-password-for-tests-0123"
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
@@ -162,6 +164,8 @@ def database(server_tls, client_tls):
         f"POSTGRES_PASSWORD={SUPER_PW}",
         "-e",
         f"ATHENA_APP_DB_PASSWORD={APP_PW}",
+        "-e",
+        f"ATHENA_BACKUP_DB_PASSWORD={BACKUP_PW}",
         IMAGE,
     )
     try:
@@ -297,3 +301,282 @@ def test_server_runs_as_postgres_user(database):
 def test_no_host_port_published(database):
     _, name, _ = database
     assert docker("port", name).stdout.strip() == ""
+
+
+# --- Encrypted backups (athena-backup.sh) ------------------------------------
+
+
+@pytest.fixture(scope="module")
+def backup_keys(tmp_path_factory):
+    out = tmp_path_factory.mktemp("age")
+    identity = docker("run", "--rm", "--entrypoint", "age-keygen", IMAGE).stdout
+    (out / "identity.txt").write_text(identity)
+    public = next(
+        line.split(": ", 1)[1] for line in identity.splitlines() if line.startswith("# public key")
+    )
+    (out / "recipients.txt").write_text(public + "\n")
+    other = docker("run", "--rm", "--entrypoint", "age-keygen", IMAGE).stdout
+    (out / "other-identity.txt").write_text(other)
+    return out
+
+
+@pytest.fixture(scope="module")
+def backup_volumes(certs, backup_keys):
+    tls = tls_volume(
+        certs,
+        999,
+        {"ca.crt": "ca.crt", "client.crt": "db-backup.crt", "client.key": "db-backup.key"},
+    )
+    keys = tls_volume(
+        backup_keys,
+        999,
+        {"recipients.txt": "recipients.txt", "bad.txt": "identity.txt"},
+    )
+    yield tls, keys
+    docker("volume", "rm", "-f", tls, keys, check=False)
+
+
+@pytest.fixture
+def backups_dir():
+    volume = f"athena-backups-{uuid.uuid4().hex[:8]}"
+    docker("volume", "create", volume)
+    docker(
+        "run",
+        "--rm",
+        "--user",
+        "0:0",
+        "--entrypoint",
+        "chown",
+        "-v",
+        f"{volume}:/b",
+        IMAGE,
+        "999:999",
+        "/b",
+    )
+    yield volume
+    docker("volume", "rm", "-f", volume, check=False)
+
+
+def run_backup(database, backup_volumes, backups, *, password=BACKUP_PW, **env):
+    network, _, _ = database
+    tls, keys = backup_volumes
+    settings = {
+        "PGHOST": "athena-db",
+        "PGDATABASE": "athena_db",
+        "PGUSER": "athena_backup",
+        "PGPASSWORD": password,
+        "PGSSLMODE": "verify-full",
+        "PGSSLROOTCERT": "/tls/ca.crt",
+        "PGSSLCERT": "/tls/client.crt",
+        "PGSSLKEY": "/tls/client.key",
+        "PGCONNECT_TIMEOUT": "5",
+        "BACKUP_DIR": "/backups",
+        "BACKUP_RECIPIENTS_FILE": "/keys/recipients.txt",
+        **env,
+    }
+    args = ["run", "--rm", "--network", network, "--read-only", "--tmpfs", "/tmp"]
+    args += ["-v", f"{tls}:/tls:ro", "-v", f"{keys}:/keys:ro", "-v", f"{backups}:/backups"]
+    for key, value in settings.items():
+        args += ["-e", f"{key}={value}"]
+    return docker(*args, "--entrypoint", "athena-backup.sh", IMAGE, check=False, timeout=180)
+
+
+def list_backups(volume):
+    out = docker("run", "--rm", "-v", f"{volume}:/b:ro", "--entrypoint", "ls", IMAGE, "-1", "/b")
+    return sorted(out.stdout.split())
+
+
+def read_backup(volume, name) -> bytes:
+    return subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{volume}:/b:ro",
+            "--entrypoint",
+            "cat",
+            IMAGE,
+            f"/b/{name}",
+        ],
+        capture_output=True,
+        check=True,
+    ).stdout
+
+
+def decrypt(data: bytes, identity_path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-i",
+            "-v",
+            f"{identity_path}:/identity:ro",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--entrypoint",
+            "age",
+            IMAGE,
+            "--decrypt",
+            "--identity",
+            "/identity",
+        ],
+        input=data,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_backup_role_is_read_only(database, backup_volumes):
+    network, _, _ = database
+    tls, _ = backup_volumes
+    base = [
+        "run",
+        "--rm",
+        "--network",
+        network,
+        "-v",
+        f"{tls}:/tls:ro",
+        "-e",
+        f"PGPASSWORD={BACKUP_PW}",
+        "-e",
+        "PGSSLMODE=verify-full",
+        "-e",
+        "PGSSLROOTCERT=/tls/ca.crt",
+        "-e",
+        "PGSSLCERT=/tls/client.crt",
+        "-e",
+        "PGSSLKEY=/tls/client.key",
+        "--entrypoint",
+        "psql",
+        IMAGE,
+        "-h",
+        "athena-db",
+        "-U",
+        "athena_backup",
+        "-d",
+        "athena_db",
+        "-tAc",
+    ]
+    read = docker(*base, "SELECT count(*) FROM pg_class", check=False)
+    assert read.returncode == 0, read.stderr
+    write = docker(*base, "CREATE TABLE should_fail (id int)", check=False)
+    assert write.returncode != 0
+    assert "read-only transaction" in write.stderr
+
+
+def test_backup_is_encrypted_checksummed_and_decryptable(
+    database, backup_volumes, backups_dir, backup_keys
+):
+    result = run_backup(database, backup_volumes, backups_dir)
+    assert result.returncode == 0, result.stderr
+    files = list_backups(backups_dir)
+    (dump,) = [f for f in files if f.endswith(".dump.age")]
+    assert f"{dump}.sha256" in files
+    assert not [f for f in files if f.endswith(".partial")]
+    data = read_backup(backups_dir, dump)
+    assert data.startswith(b"age-encryption.org/v1")
+    assert b"PGDMP" not in data
+    checksum = read_backup(backups_dir, f"{dump}.sha256").decode().split()[0]
+    assert checksum == hashlib.sha256(data).hexdigest()
+    plain = decrypt(data, backup_keys / "identity.txt")
+    assert plain.returncode == 0, plain.stderr
+    assert plain.stdout.startswith(b"PGDMP")
+
+
+def test_backup_cannot_be_decrypted_with_another_key(
+    database, backup_volumes, backups_dir, backup_keys
+):
+    assert run_backup(database, backup_volumes, backups_dir).returncode == 0
+    (dump,) = [f for f in list_backups(backups_dir) if f.endswith(".dump.age")]
+    result = decrypt(read_backup(backups_dir, dump), backup_keys / "other-identity.txt")
+    assert result.returncode != 0
+
+
+def test_backup_and_restore_round_trip(database, backup_volumes, backups_dir, backup_keys):
+    _, name, _ = database
+    marker = f"restore-marker-{uuid.uuid4().hex}"
+    setup = psql_over_tcp(
+        database,
+        "athena_app",
+        APP_PW,
+        "athena_db",
+        f"CREATE TABLE restore_probe (note text); INSERT INTO restore_probe VALUES ('{marker}')",
+    )
+    assert setup.returncode == 0, setup.stderr
+    try:
+        assert run_backup(database, backup_volumes, backups_dir).returncode == 0
+        (dump,) = [f for f in list_backups(backups_dir) if f.endswith(".dump.age")]
+        data = read_backup(backups_dir, dump)
+        assert marker.encode() not in data
+        dropped = psql_over_tcp(
+            database, "athena_app", APP_PW, "athena_db", "DROP TABLE restore_probe"
+        )
+        assert dropped.returncode == 0, dropped.stderr
+        plain = decrypt(data, backup_keys / "identity.txt")
+        assert plain.returncode == 0
+        restore = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-i",
+                name,
+                "pg_restore",
+                "--username=postgres",
+                "--dbname=athena_db",
+                "--clean",
+                "--if-exists",
+                "--no-owner",
+                "--role=athena_app",
+                "--single-transaction",
+                "--exit-on-error",
+            ],
+            input=plain.stdout,
+            capture_output=True,
+            check=False,
+        )
+        assert restore.returncode == 0, restore.stderr.decode()
+        check = psql_over_tcp(
+            database, "athena_app", APP_PW, "athena_db", "SELECT note FROM restore_probe"
+        )
+        assert check.stdout.strip() == marker
+    finally:
+        psql_over_tcp(
+            database, "athena_app", APP_PW, "athena_db", "DROP TABLE IF EXISTS restore_probe"
+        )
+
+
+def test_retention_keeps_newest(database, backup_volumes, backups_dir):
+    for _ in range(3):
+        assert (
+            run_backup(database, backup_volumes, backups_dir, BACKUP_RETENTION_COUNT="2").returncode
+            == 0
+        )
+        time.sleep(1.1)  # names carry a one-second timestamp
+    dumps = [f for f in list_backups(backups_dir) if f.endswith(".dump.age")]
+    assert len(dumps) == 2
+    assert len([f for f in list_backups(backups_dir) if f.endswith(".sha256")]) == 2
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"BACKUP_RECIPIENTS_FILE": "/keys/missing.txt"}, "missing or empty"),
+        ({"BACKUP_RECIPIENTS_FILE": "/keys/bad.txt"}, "no valid age public key"),
+        ({"BACKUP_RETENTION_COUNT": "0"}, "positive integer"),
+        ({"PGHOST": ""}, "PGHOST is not set"),
+    ],
+)
+def test_backup_refuses_bad_configuration(database, backup_volumes, backups_dir, env, message):
+    result = run_backup(database, backup_volumes, backups_dir, **env)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert list_backups(backups_dir) == []
+
+
+def test_backup_fails_cleanly_when_database_rejects_it(database, backup_volumes, backups_dir):
+    result = run_backup(database, backup_volumes, backups_dir, password="wrong-password-000000")
+    assert result.returncode != 0
+    assert "password authentication failed" in result.stderr
+    assert list_backups(backups_dir) == []  # no partial or empty file left behind

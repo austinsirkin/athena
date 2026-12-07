@@ -69,6 +69,18 @@ jobs:
           make stop-db
           make start
           make smoke
+      - name: Encrypted backup and restore round trip
+        run: |
+          db=(kubectl --context kind-athena -n athena exec statefulset/athena-db -- psql -U postgres -d athena_db -v ON_ERROR_STOP=1 -tAc)
+          "${db[@]}" "SET ROLE athena_app; CREATE TABLE backup_probe (note text); INSERT INTO backup_probe VALUES ('ci-marker')"
+          make backup
+          make backups
+          "${db[@]}" "SET ROLE athena_app; DROP TABLE backup_probe"
+          make restore BACKUP=latest CONFIRM=yes
+          test "$("${db[@]}" "SELECT note FROM backup_probe")" = "ci-marker"
+          make backup-fetch
+          if grep -l "ci-marker" backups/*.dump.age; then echo "plaintext found in backup"; exit 1; fi
+          make smoke
       - name: Diagnostics
         if: failure()
         run: |

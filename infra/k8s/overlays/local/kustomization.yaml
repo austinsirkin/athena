@@ -43,3 +43,16 @@ secretGenerator:
     files:
       - tls.crt=.secrets/tls/app.crt
       - tls.key=.secrets/tls/app.key
+  - name: athena-backup-db-tls
+    namespace: athena
+    files:
+      - ca.crt=.secrets/tls/ca.crt
+      - db-backup.crt=.secrets/tls/db-backup.crt
+      - db-backup.key=.secrets/tls/db-backup.key
+# Backup encryption: the PUBLIC key only (scripts/gen-backup-key.sh). The
+# private key stays in .secrets/backup/identity.txt, never in the cluster.
+configMapGenerator:
+  - name: athena-backup-recipients
+    namespace: athena
+    files:
+      - recipients.txt=.secrets/backup/recipients.txt
