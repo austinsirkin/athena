@@ -21,6 +21,7 @@ schema in [docs/openapi.json](docs/openapi.json).
 - [Configuration](#configuration)
 - [Security](#security)
 - [Encryption](#encryption)
+- [Certificates](#certificates)
 - [Backups and restore](#backups-and-restore)
 - [Scalability and resilience](#scalability-and-resilience)
 - [Testing](#testing)
@@ -86,7 +87,7 @@ docker/app/Dockerfile    athena_app: node build → python deps → runtime (+ t
 docker/db/               athena_db: Dockerfile, postgresql.conf, pg_hba.conf, initdb, TLS entrypoint, backup script
 infra/k8s/base/          namespace, network policies, db, app, migrate job, backup CronJob (kustomize)
 infra/k8s/overlays/local local cluster: image tags, generated secrets, NodePort
-infra/k8s/components/    optional Gateway API exposure
+infra/k8s/components/    cert-manager certificates (used by the local overlay), optional Gateway API
 infra/kind/cluster.yaml  kind cluster: HTTPS on 127.0.0.1:443, Secrets encrypted in etcd
 infra/tests/             manifest invariants and athena_db behaviour tests
 scripts/                 secrets, certificates and etcd key generation, test runners, smoke test
@@ -130,12 +131,13 @@ Run `make help` for the full list.
 
 | Command | What it does |
 |---|---|
-| `make up` | Cluster + images + deploy |
+| `make up` | Cluster + cert-manager + images + deploy |
 | `make start` / `make stop` | Start or stop the database and app together (data is kept) |
 | `make start-db` / `make stop-db` | Start or stop only the database |
 | `make start-app` / `make stop-app` | Start or stop only the app |
 | `make deploy` | Re-apply manifests and run migrations (after `make build load`) |
 | `make migrate` | Run migrations again |
+| `make renew-certs` | Renew every certificate now (normally automatic) |
 | `make status` | Pods, services, policies, volumes |
 | `make logs-app` / `make logs-db` | Follow logs |
 | `make psql` | psql inside the database pod (local socket, not over the network) |
@@ -164,7 +166,7 @@ never stored in an image layer.
 | `db.env` | `POSTGRES_PASSWORD` (superuser), `ATHENA_APP_DB_PASSWORD` | `athena-db` |
 | `app.env` | `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD` (same as `ATHENA_APP_DB_PASSWORD`), `ATHENA_FIELD_ENCRYPTION_KEYS`, `ATHENA_SEARCH_HMAC_KEY` | `athena-app`, `athena-migrate` |
 | `db.env` (cont.) | `ATHENA_BACKUP_DB_PASSWORD` | `athena-db`, `athena-backup` |
-| `tls/` | local CA, database server certificate, client certificates for the app and the backup job, app HTTPS certificate (`scripts/gen-certs.sh`) | all |
+| `tls/ca.crt`, `tls/ca.key` | the local certificate authority (`CA_ONLY=1 scripts/gen-certs.sh`); cert-manager issues every other certificate from it | cert-manager (`athena-ca` Secret) |
 | `backup/identity.txt` | **private** age key that decrypts backups; never sent to the cluster | you, when restoring |
 | `backup/recipients.txt` | public age key; becomes the `athena-backup-recipients` ConfigMap | `athena-backup` |
 
@@ -280,9 +282,8 @@ field-encryption key, prepend a new key to `ATHENA_FIELD_ENCRYPTION_KEYS`
 (new data uses it, old data stays readable), re-encrypt existing rows with
 `python manage.py reencrypt_pii`, then remove the old key.
 `ATHENA_SEARCH_HMAC_KEY` rotates separately: change it, then run
-`python manage.py rebuild_blind_indexes`. Certificates are valid for 825 days; delete the
-files under `.secrets/tls` (except `ca.*` to keep the same CA) and run
-`make deploy` to reissue them. In a shared or production environment, keep
+`python manage.py rebuild_blind_indexes`. Certificates are covered under
+[Certificates](#certificates). In a shared or production environment, keep
 these keys in a managed KMS or secret store (for example External Secrets
 Operator backed by a KMS) rather than in local files.
 
@@ -291,6 +292,42 @@ On a laptop, the database volume lives on your disk, so turn on full-disk
 encryption (FileVault, BitLocker or LUKS). In any shared environment, use an
 encrypted StorageClass (cloud volumes encrypted with a KMS key, or LUKS on the
 nodes). Sensitive fields remain encrypted by the application either way.
+
+## Certificates
+
+[cert-manager](https://cert-manager.io) (installed by `make up`, pinned
+version) issues every TLS certificate from the local CA and renews it
+automatically:
+
+| Certificate (Secret) | Used for |
+|---|---|
+| `athena-db-tls` | PostgreSQL server identity |
+| `athena-app-https` | HTTPS at 127.0.0.1 and in-cluster |
+| `athena-app-db-tls` | the app's client certificate for the database (CN `athena_app`) |
+| `athena-backup-db-tls` | the backup job's client certificate (CN `athena_backup`) |
+
+Each lasts 90 days and is renewed 30 days before it expires, with a new
+private key each time. Nothing restarts when a certificate is renewed:
+
+- **App:** Gunicorn checks the certificate files on each new connection and
+  loads the renewed certificate as soon as Kubernetes updates the Secret. If
+  a renewed pair cannot be loaded, it keeps serving the previous one and logs
+  the error.
+- **Database:** the image's entrypoint checks every 30 seconds, installs a
+  renewed certificate and asks PostgreSQL to reload. Open connections are not
+  interrupted. If the new pair is invalid, PostgreSQL keeps the old one.
+- **Database clients** (app, backups) read their client certificate on every
+  new connection.
+
+CI forces a renewal on every pull request (`scripts/verify-cert-rotation.sh`)
+and checks that the app and the database present the new certificates
+without any pod restarting. `make renew-certs` triggers the same renewal by
+hand.
+
+The CA itself (10 years) is created once on your machine. To replace it,
+delete `infra/k8s/overlays/local/.secrets/tls/ca.*` and run `make deploy`.
+cert-manager then reissues everything from the new CA. Trust the new
+`ca.crt` in your browser afterwards.
 
 ## Backups and restore
 
@@ -357,7 +394,7 @@ cloud storage.
 | Backend | `make test-backend` | Runs pytest inside the `athena_app` test image against a real `athena_db` container over mutual TLS: the connection is TLS 1.3 with a client certificate; plaintext, missing client certificate and host-name mismatch are all refused; encryption-key validation; HTTPS-only Gunicorn config; env parsing (every failure path), database config, health and migration checks (success, DB down, unexpected errors, pending migrations), probe endpoints, SPA fallback, security headers, `wait_for_db` retries, settings refusing unsafe configuration |
 | Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
 | Infrastructure | `make test-infra` | Backups: encrypted (no `PGDMP` header or plaintext marker in the file), checksum matches, decrypts only with the right key, full backup → drop → restore round trip, retention, the backup role cannot write, and bad configuration or a rejected login leaves no file behind. Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
-| End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published. Then backs up, drops a table, restores it and checks the data came back |
+| End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published. Then forces a certificate renewal and checks the app and database serve the new certificates with no pod restarted, and backs up, drops a table, restores it and checks the data came back |
 | API | part of `make test-backend` | Every endpoint over HTTP: sign-up, sign-in, CSRF, lockout and rate limits, every role against every route, privacy of user fields, validation and conflict errors, optimistic concurrency, search, dashboard, review workflows, icons, the error shape, and that the committed OpenAPI schema matches the code |
 | Lint | `make lint` | Ruff, and OpenAPI drift check (`make openapi` regenerates the schema) |
 
@@ -399,9 +436,9 @@ app and database individually and runs the smoke test again.
   prone. For high availability, move to an operator such as CloudNativePG,
   which keeps the same Service name and credentials model.
 - **Local certificate authority.** Certificates come from a CA generated on
-  your machine, so the browser warns until you trust it. In production, use
-  cert-manager with a real issuer for public names and keep the internal CA
-  for the database.
+  your machine, so the browser warns until you trust it. In production, point
+  the HTTPS certificate at a public issuer (for example ACME) and keep the
+  internal CA for database traffic.
 - **Django 5.2.17** is pinned as the specification requires. Later 5.2.x patch
   releases exist and should be adopted when allowed.
 
@@ -412,7 +449,6 @@ app and database individually and runs the smoke test again.
 - Point-in-time recovery (continuous WAL archiving); today's backups are
   nightly logical dumps.
 - Shipping backups off the node automatically (today: `make backup-fetch`).
-- Automatic certificate rotation (cert-manager).
 - Image signing and vulnerability scanning in CI.
 - A production overlay that pulls images from a registry and reads secrets
   from an external secret manager.

@@ -13,6 +13,7 @@ NAMESPACE      ?= athena
 OVERLAY        ?= infra/k8s/overlays/local
 KIND_CONFIG    ?= infra/kind/cluster.yaml
 KIND_SECRETS   ?= infra/kind/.secrets
+CERT_MANAGER_VERSION ?= v1.21.3
 TLS_DIR        ?= $(OVERLAY)/.secrets/tls
 KIND_IMAGE     ?=                 # optional, e.g. kindest/node:v1.34.3
 APP_REPLICAS   ?= 2
@@ -71,7 +72,7 @@ openapi-check: ## Fail if docs/openapi.json is out of date
 	diff -q docs/openapi.json /tmp/athena-openapi.json
 
 # --- Local cluster -------------------------------------------------------------
-.PHONY: cluster-up cluster-down secrets load deploy migrate up down
+.PHONY: cluster-up cluster-down cert-manager secrets load deploy migrate up down renew-certs
 cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypted in etcd)
 	scripts/gen-etcd-encryption.sh $(KIND_SECRETS)
 	sed 's|@@SECRETS_DIR@@|$(abspath $(KIND_SECRETS))|' $(KIND_CONFIG) > $(KIND_SECRETS)/cluster.rendered.yaml
@@ -85,25 +86,37 @@ cluster-down: ## Delete the kind cluster and ALL its data
 secrets: ## Generate local secrets, TLS certificates and the backup key once (kept if present)
 	AGE_IMAGE=$(DB_IMAGE) scripts/gen-backup-key.sh $(OVERLAY)/.secrets/backup
 	scripts/gen-secrets.sh $(OVERLAY)/.secrets
-	scripts/gen-certs.sh $(TLS_DIR) $(NAMESPACE)
+	CA_ONLY=1 scripts/gen-certs.sh $(TLS_DIR) $(NAMESPACE)
 
 load: ## Copy the images into the kind node
 	kind load docker-image --name $(CLUSTER) $(APP_IMAGE) $(DB_IMAGE)
 
-deploy: secrets ## Apply manifests, run migrations, wait for rollout
+cert-manager: ## Install cert-manager (pinned) and wait until its webhook answers
+	kubectl --context kind-$(CLUSTER) apply -f https://github.com/cert-manager/cert-manager/releases/download/$(CERT_MANAGER_VERSION)/cert-manager.yaml
+	kubectl --context kind-$(CLUSTER) -n cert-manager wait --for=condition=Available deployment --all --timeout=300s
+
+deploy: secrets ## Apply manifests, issue certificates, run migrations, wait for rollout
 	$(KUBECTL) delete job athena-migrate --ignore-not-found
-	kubectl --context kind-$(CLUSTER) apply -k $(OVERLAY)
+	@# Retry: cert-manager's webhook can take a few seconds to accept requests.
+	for attempt in 1 2 3 4 5 6; do \
+	  kubectl --context kind-$(CLUSTER) apply -k $(OVERLAY) && break; \
+	  [ $$attempt -lt 6 ] || exit 1; echo "retrying apply in 10s"; sleep 10; \
+	done
+	$(KUBECTL) wait --for=condition=Ready certificate --all --timeout=300s
 	$(KUBECTL) rollout status statefulset/athena-db --timeout=300s
 	$(KUBECTL) wait --for=condition=complete job/athena-migrate --timeout=600s
 	$(KUBECTL) rollout status deployment/athena-app --timeout=300s
 	@echo "Athena is up at https://127.0.0.1/ (trust $(TLS_DIR)/ca.crt to avoid browser warnings)"
+
+renew-certs: ## Renew every certificate now (normally automatic, 30 days before expiry)
+	scripts/renew-certs.sh $(CLUSTER) $(NAMESPACE)
 
 migrate: ## Re-run database migrations
 	$(KUBECTL) delete job athena-migrate --ignore-not-found
 	kubectl --context kind-$(CLUSTER) apply -k $(OVERLAY)
 	$(KUBECTL) wait --for=condition=complete job/athena-migrate --timeout=600s
 
-up: cluster-up build load deploy ## Everything: cluster, images, deploy
+up: cluster-up cert-manager build load deploy ## Everything: cluster, cert-manager, images, deploy
 
 down: stop ## Stop app and database (data is kept)
 

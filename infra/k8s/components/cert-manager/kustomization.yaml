@@ -1,0 +1,10 @@
+# Certificates issued and renewed by cert-manager (https://cert-manager.io)
+# from the local CA in Secret athena-ca. Requires cert-manager in the cluster
+# (`make cert-manager`). Every certificate lasts 90 days and is renewed 30
+# days before expiry with a fresh private key; the app and database load
+# renewed certificates without restarting.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - issuer.yaml
+  - certificates.yaml

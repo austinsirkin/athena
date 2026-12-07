@@ -69,6 +69,10 @@ jobs:
           make stop-db
           make start
           make smoke
+      - name: Certificate renewal is picked up without restarts
+        run: |
+          scripts/verify-cert-rotation.sh athena athena
+          make smoke
       - name: Encrypted backup and restore round trip
         run: |
           db=(kubectl --context kind-athena -n athena exec statefulset/athena-db -- psql -U postgres -d athena_db -v ON_ERROR_STOP=1 -tAc)
