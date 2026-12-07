@@ -42,7 +42,22 @@ db_sql() {
   "${KUBECTL[@]}" exec statefulset/athena-db -- psql -U postgres -d athena_db -tAc "$1"
 }
 
+# Wait (up to 60s) for the node port to route to ready endpoints; kube-proxy
+# may lag a few seconds behind the rollout.
+wait_for_app() {
+  local tries=30
+  while [ "$tries" -gt 0 ]; do
+    curl -fsS --max-time 3 --cacert "$CA_CERT" "${BASE_URL}/healthz" >/dev/null 2>&1 && return 0
+    tries=$((tries - 1))
+    sleep 2
+  done
+  echo "app not reachable at ${BASE_URL}; last attempt:" >&2
+  curl -v --max-time 5 --cacert "$CA_CERT" "${BASE_URL}/healthz" >&2 || true
+  return 1
+}
+
 # 1-2. HTTPS only
+wait_for_app || fail "app never became reachable at ${BASE_URL}"
 expect_https /healthz '"status": "ok"'
 expect_https /readyz '"migrations", "ok": true'
 expect_https /api/v1/meta '"name":"Athena"'
