@@ -42,11 +42,20 @@ list_backups() {
   "${KUBECTL[@]}" exec "$reader" -- sh -c 'ls -l /backups | grep -E "athena_db-.*\.dump\.age$" || echo "(no backups yet)"'
 }
 
+# sha256sum on Linux; macOS has shasum instead.
+verify_checksums() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c --quiet "$@"
+  else
+    shasum -a 256 -c "$@" >/dev/null
+  fi
+}
+
 fetch_backups() {
   local dest="$1"
   mkdir -p "$dest"
   "${KUBECTL[@]}" exec "$reader" -- tar -C /backups -cf - --exclude='*.partial' . | tar -C "$dest" -xf -
-  (cd "$dest" && sha256sum -c --quiet ./*.sha256) || die "checksum verification failed in $dest"
+  (cd "$dest" && verify_checksums ./*.sha256) || die "checksum verification failed in $dest"
   echo "copied encrypted backups to $dest (checksums verified)"
 }
 

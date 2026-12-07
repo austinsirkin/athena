@@ -29,6 +29,12 @@ help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
+# --- Developer machine ---------------------------------------------------------
+.PHONY: setup
+SETUP_ARGS ?=
+setup: ## Install the tools this project needs (SETUP_ARGS="--dry-run", see --help)
+	scripts/setup-dev.sh $(SETUP_ARGS)
+
 # --- Images ------------------------------------------------------------------
 .PHONY: build build-app build-db build-test
 build: build-app build-db ## Build both images
@@ -45,8 +51,8 @@ build-test: ## Build test images (athena_app:test, athena_db:test)
 	docker build $(BUILD_SECRET) -t athena_db:test docker/db
 
 # --- Tests -------------------------------------------------------------------
-.PHONY: test test-backend test-frontend test-infra lint
-test: test-backend test-frontend test-infra ## Run every test suite
+.PHONY: test test-backend test-frontend test-infra test-scripts lint
+test: test-backend test-frontend test-infra test-scripts ## Run every test suite
 
 test-backend: build-test ## Backend tests in a container against a real athena_db
 	scripts/test-backend.sh
@@ -57,8 +63,13 @@ test-frontend: ## Frontend type-check and unit tests
 test-infra: build-test ## Manifest invariants + athena_db image behaviour
 	cd backend && uv run --frozen pytest -c ../infra/pytest.ini ../infra/tests
 
-lint: openapi-check ## Ruff lint and format check, OpenAPI drift check
+test-scripts: ## Shell script tests (bats): scripts/setup-dev.sh
+	cd scripts/tests && npm ci --no-audit --no-fund && npx --no-install bats .
+
+SHELL_SCRIPTS := scripts/*.sh scripts/lib/*.sh scripts/tests/*.bats docker/db/*.sh docker/db/initdb/*.sh
+lint: openapi-check ## Ruff lint and format check, ShellCheck, OpenAPI drift check
 	cd backend && uv run --frozen ruff check . ../infra && uv run --frozen ruff format --check . ../infra
+	cd backend && uv run --frozen shellcheck $(addprefix ../,$(SHELL_SCRIPTS))
 
 SPECTACULAR := cd backend && DJANGO_SETTINGS_MODULE=athena.settings.test uv run --frozen \
   python manage.py spectacular --format openapi-json --validate --fail-on-warn
