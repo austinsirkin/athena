@@ -89,19 +89,74 @@ infra/k8s/overlays/local local cluster: image tags, generated secrets, NodePort
 infra/k8s/components/    cert-manager certificates (used by the local overlay), optional Gateway API
 infra/kind/cluster.yaml  kind cluster: HTTPS on 127.0.0.1:443, Secrets encrypted in etcd
 infra/tests/             manifest invariants and athena_db behaviour tests
-scripts/                 secrets, certificates and etcd key generation, test runners, smoke test
+scripts/                 dev machine setup, secrets, certificates and etcd key generation, test runners, smoke test
+scripts/tests/           bats tests for the shell scripts
 Makefile                 entry point for everything
 ```
 
 ## Prerequisites
 
-- Docker (with BuildKit, the default in current Docker)
+- Docker 23 or newer (BuildKit is the default)
 - [kind](https://kind.sigs.k8s.io/) 0.24 or newer, and `kubectl`
-- [uv](https://docs.astral.sh/uv/) for linting and the infrastructure tests
-- Node.js 24 for running front-end tests outside Docker
-- `make`, `openssl`, `curl`
+- [uv](https://docs.astral.sh/uv/) (it also installs Python 3.14)
+- Node.js 24
+- [age](https://age-encryption.org/) for decrypting backups
+- GNU `make` 3.82 or newer, `git`, `openssl`, `curl`
 
 Nothing calls a cloud service. Everything runs on your machine.
+
+### Installing them with one script
+
+```bash
+scripts/setup-dev.sh            # or: make setup
+```
+
+It works on Ubuntu and Debian, on Windows through WSL2 (Ubuntu), and on macOS,
+on Intel/AMD and ARM machines. It:
+
+1. Detects the system and refuses clearly where it can't help: WSL1 (it says
+   how to convert to WSL2), Git Bash or Cygwin on Windows (it says how to
+   install WSL2), or an unsupported CPU.
+2. Installs missing system packages: on Ubuntu/Debian with `apt` (`make curl
+   git openssl ca-certificates tar xz-utils`, asks before using `sudo`); on
+   macOS with Homebrew (`bash make openssl@3`, because macOS ships bash 3.2
+   and make 3.81, which are too old for the scripts and the Makefile).
+3. Installs pinned versions of kind, kubectl, uv, Node.js and age into
+   `~/.local/bin` (no `sudo`). Every download is checked against a SHA-256
+   recorded in the script; on a mismatch nothing is installed. A tool already
+   on your `PATH` at a version this project supports is left as it is.
+4. Adds `~/.local/bin` (and on macOS the Homebrew tools) to your `PATH` in
+   your shell's start-up file, inside a marked block it updates in place.
+5. Checks Docker is installed and running and says exactly what to do if not.
+   On WSL2 that is usually: Docker Desktop for Windows with *Settings >
+   Resources > WSL integration* turned on for your distro. To use Docker
+   Engine inside WSL2 or on Linux instead, add `--install-docker-engine` (it
+   uses Docker's apt repository and checks its signing key fingerprint).
+6. Installs Python 3.14 with uv and the project's Python and npm
+   dependencies from their lock files.
+
+It ends with a table of what was already there, what it installed and what
+still needs you, and exits non-zero if anything is missing. Running it again
+is safe: finished steps are skipped.
+
+| Option | Effect |
+|---|---|
+| `--dry-run` | Show what would be installed; change nothing |
+| `--yes` | Don't ask before installing system packages |
+| `--prefix DIR` | Install the tools into `DIR/bin` instead of `~/.local/bin` |
+| `--install-docker-engine` | Install Docker Engine on Ubuntu/Debian/WSL2 if Docker is missing |
+| `--skip-docker` | Don't check Docker |
+| `--skip-project-deps` | Don't install Python 3.14 or the project dependencies |
+| `--no-modify-path` | Leave your shell start-up files alone |
+| `--force` | Install the pinned versions even if suitable ones are already installed |
+
+On WSL2, clone the repository inside Linux (for example `~/athena`), not under
+`/mnt/c`: Windows drives are slow from WSL and can't keep the generated secret
+files private. The script warns if it finds the repository there.
+
+To upgrade a tool, change its version at the top of `scripts/setup-dev.sh`
+and replace its four checksums with the ones from that release's checksum
+file. The tests fail if any platform is missing a checksum or two share one.
 
 ## Quick start
 
@@ -385,11 +440,19 @@ cloud storage.
 | Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
 | Infrastructure | `make test-infra` | Backups: encrypted (no `PGDMP` header or plaintext marker in the file), checksum matches, decrypts only with the right key, full backup → drop → restore round trip, retention, the backup role cannot write, and bad configuration or a rejected login leaves no file behind. Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
 | End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published. Then forces a certificate renewal and checks the app and database serve the new certificates with no pod restarted, and backs up, drops a table, restores it and checks the data came back |
-| Lint | `make lint` | Ruff |
+| Shell scripts | `make test-scripts` | 59 bats tests for `scripts/setup-dev.sh`, with `uname`, `curl`, `docker`, `apt` and Homebrew stubbed: OS, distribution, WSL2/WSL1 and CPU detection; refusals for Git Bash, WSL1 and unknown systems; checksum mismatch, failed and unpinned downloads leave nothing behind; a suitable installed tool is kept, an old one replaced, a wrong version after install is an error; missing packages, no `sudo`, no Homebrew, old macOS make; the `PATH` block is written once and replaced in place; every Docker state (missing on WSL2 with and without Docker Desktop, no permission, daemon stopped, too old); usage errors and whole dry and real runs |
+| Lint | `make lint` | Ruff, and ShellCheck on every shell script and the bats tests |
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request,
 including the end-to-end suite on a kind cluster, then stops and restarts the
 app and database individually and runs the smoke test again.
+
+`.github/workflows/setup-dev.yml` runs `scripts/setup-dev.sh` for real
+whenever it changes: in bare Ubuntu 24.04 and Debian 13 containers (no curl,
+make or Node to start with), on GitHub's Ubuntu runner with Docker, and on
+macOS using the stock bash 3.2. Each runs it twice to check the second run
+installs nothing, then lints and tests the project using only the tools it
+installed.
 
 ## Extending the platform
 
