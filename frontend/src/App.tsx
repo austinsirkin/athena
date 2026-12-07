@@ -1,30 +1,21 @@
-import { useEffect, useState } from "react";
+import { BrowserRouter } from "react-router";
 
-import { fetchMeta, type Meta } from "./api/meta";
+import { ApiProvider } from "./api/ApiContext";
+import type { AthenaApi } from "./api/client";
+import { AuthProvider } from "./auth/AuthContext";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { AppRoutes } from "./routes";
 
-/** Placeholder shell. The real UI (dashboard, navs, pages) lands in stage 4. */
-export default function App() {
-  const [meta, setMeta] = useState<Meta | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    void fetchMeta().then((result) => {
-      if (!active) return;
-      if (result.ok) setMeta(result.value);
-      else setError(result.error);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
+export default function App({ api }: { api: AthenaApi }) {
   return (
-    <main>
-      <h1>Athena</h1>
-      {meta && <p>API version {meta.version}</p>}
-      {error && <p role="alert">API unavailable ({error})</p>}
-      {!meta && !error && <p>Connecting…</p>}
-    </main>
+    <ErrorBoundary>
+      <ApiProvider api={api}>
+        <BrowserRouter>
+          <AuthProvider>
+            <AppRoutes />
+          </AuthProvider>
+        </BrowserRouter>
+      </ApiProvider>
+    </ErrorBoundary>
   );
 }

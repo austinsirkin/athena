@@ -1,0 +1,37 @@
+/*
+ * Athena design tokens. Palette sampled from aegishealth.com (navy, sky and
+ * light cyan, with a muted slate for secondary text). Every text/background
+ * pair used in app.css meets WCAG AA contrast (4.5:1 or better).
+ */
+:root {
+  --color-navy-900: #00244a; /* brand navy: top nav, headings */
+  --color-navy-800: #082b50;
+  --color-navy-700: #284666;
+  --color-sky-600: #10a5e7; /* brand sky: primary buttons (navy text, 5.6:1) */
+  --color-sky-300: #88d2f3; /* light cyan: highlights, focus */
+  --color-sky-100: #e3f4fc;
+  --color-link: #0a6e9c; /* sky darkened for text on white (5.6:1) */
+  --color-slate-500: #5b6b7d; /* secondary text on white (5.5:1) */
+  --color-slate-300: #99a7b7; /* secondary text on navy (6.3:1) */
+  --color-slate-200: #d9dee4;
+  --color-surface: #ffffff;
+  --color-canvas: #f4f7fa;
+  --color-danger: #b3261e;
+  --color-danger-bg: #fdecea;
+  --color-success: #1d7a4f;
+  --color-success-bg: #e6f4ec;
+  --color-info-bg: var(--color-sky-100);
+
+  --font-sans: "Poppins", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --shadow-card: 0 1px 2px rgb(0 36 74 / 6%), 0 4px 16px rgb(0 36 74 / 6%);
+  --focus-ring: 0 0 0 3px var(--color-sky-300);
+
+  --nav-height: 64px;
+  --sidebar-width: 272px;
+}
