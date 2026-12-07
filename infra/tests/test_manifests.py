@@ -211,15 +211,55 @@ def test_database_connection_requires_verified_mutual_tls(local_manifests):
             mounts = {m["mountPath"] for m in c["volumeMounts"]}
             for key in ("POSTGRES_SSLROOTCERT", "POSTGRES_SSLCERT", "POSTGRES_SSLKEY"):
                 assert data[key].rsplit("/", 1)[0] in mounts, (doc["metadata"]["name"], key)
+    # cert-manager Secret keys
+    assert data["POSTGRES_SSLCERT"].endswith("/tls.crt")
+    assert data["POSTGRES_SSLKEY"].endswith("/tls.key")
 
 
-def test_tls_secrets_hold_the_expected_files(local_manifests):
-    secrets = {
-        s["metadata"]["name"].rsplit("-", 1)[0]: s for s in by_kind(local_manifests, "Secret")
+def certificates(docs):
+    return {d["spec"]["secretName"]: d for d in by_kind(docs, "Certificate")}
+
+
+def test_certificates_are_issued_and_renewed_by_cert_manager(local_manifests):
+    certs = certificates(local_manifests)
+    assert set(certs) == {
+        "athena-db-tls",
+        "athena-app-https",
+        "athena-app-db-tls",
+        "athena-backup-db-tls",
     }
-    assert set(secrets["athena-db-tls"]["data"]) == {"tls.crt", "tls.key", "ca.crt"}
-    assert set(secrets["athena-app-db-tls"]["data"]) == {"ca.crt", "db-client.crt", "db-client.key"}
-    assert secrets["athena-app-https"]["type"] == "kubernetes.io/tls"
+    for cert in certs.values():
+        spec = cert["spec"]
+        assert spec["issuerRef"] == {"kind": "Issuer", "name": "athena-ca"}
+        assert spec["duration"] == "2160h" and spec["renewBefore"] == "720h"
+        assert spec["privateKey"]["rotationPolicy"] == "Always"
+        assert spec["privateKey"]["algorithm"] == "ECDSA"
+    issuer = one(local_manifests, "Issuer", "athena-ca")
+    assert issuer["spec"]["ca"]["secretName"] == "athena-ca"
+    assert one(local_manifests, "Secret", "athena-ca")["type"] == "kubernetes.io/tls"
+
+
+def test_certificate_identities_match_their_use(local_manifests):
+    certs = certificates(local_manifests)
+    # Client certificates: the CN is the PostgreSQL role (clientcert=verify-full).
+    assert certs["athena-app-db-tls"]["spec"]["commonName"] == "athena_app"
+    assert certs["athena-backup-db-tls"]["spec"]["commonName"] == "athena_backup"
+    for name in ("athena-app-db-tls", "athena-backup-db-tls"):
+        assert "client auth" in certs[name]["spec"]["usages"]
+    db = certs["athena-db-tls"]["spec"]
+    assert "server auth" in db["usages"]
+    assert "athena-db" in db["dnsNames"]
+    app = certs["athena-app-https"]["spec"]
+    assert "127.0.0.1" in app["ipAddresses"]
+    assert "server auth" in app["usages"]
+
+
+def test_database_reloads_renewed_certificates(local_manifests):
+    (c,) = one(local_manifests, "StatefulSet", "athena-db")["spec"]["template"]["spec"][
+        "containers"
+    ]
+    env = {e["name"]: e.get("value") for e in c["env"]}
+    assert int(env["ATHENA_TLS_RELOAD_INTERVAL"]) <= 60
 
 
 def test_secret_volumes_are_not_world_readable(local_manifests):
@@ -244,6 +284,8 @@ def test_app_has_encryption_keys_in_secret(local_manifests):
 
 def test_every_secret_and_configmap_reference_resolves(local_manifests):
     secrets = {s["metadata"]["name"]: s for s in by_kind(local_manifests, "Secret")}
+    for name in certificates(local_manifests):  # created by cert-manager
+        secrets[name] = {"data": {"tls.crt": "", "tls.key": "", "ca.crt": ""}}
     configmaps = {c["metadata"]["name"] for c in by_kind(local_manifests, "ConfigMap")}
     for _doc, c in containers(local_manifests):
         for source in c.get("envFrom", []):
@@ -375,7 +417,7 @@ def test_backup_runs_as_read_only_role_over_mutual_tls(local_manifests):
     env = {e["name"]: e.get("value") for e in c["env"]}
     assert env["PGUSER"] == "athena_backup"
     assert env["PGSSLMODE"] == "verify-full"
-    assert env["PGSSLCERT"].endswith("db-backup.crt")
+    assert env["PGSSLCERT"] == "/etc/athena/db-tls/tls.crt"
     assert c["command"] == ["/usr/local/bin/athena-backup.sh"]
 
 

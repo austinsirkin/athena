@@ -5,9 +5,11 @@ required; Gunicorn refuses to start without them rather than fall back to
 plain HTTP.
 """
 
+import logging
 import multiprocessing
 import os
 import ssl
+import threading
 
 
 def _int(name: str, default: int) -> int:
@@ -48,11 +50,46 @@ def _tls_files() -> tuple[str, str]:
     return cert, key
 
 
-def ssl_context(config, default_ssl_context_factory):
+_log = logging.getLogger("gunicorn.error")
+_tls_lock = threading.Lock()
+_tls_cache: dict[str, object] = {"signature": None, "context": None}
+
+
+def _file_signature(*paths: str) -> tuple:
+    """Changes whenever a file is replaced (Kubernetes swaps Secret files
+    atomically when cert-manager renews a certificate)."""
+    signature = []
+    for path in paths:
+        stat = os.stat(path)
+        signature.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    return tuple(signature)
+
+
+def _build_context(default_ssl_context_factory):
     """TLS 1.2+ only, modern ciphers (Python's secure defaults)."""
     context = default_ssl_context_factory()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     return context
+
+
+def ssl_context(config, default_ssl_context_factory):
+    """Gunicorn asks for a context per connection. Reuse one until the
+    certificate files change, then load the renewed certificate: renewals
+    take effect without restarting the server. If a renewed pair cannot be
+    loaded, keep serving the previous certificate and log the error."""
+    with _tls_lock:
+        try:
+            signature = _file_signature(config.certfile, config.keyfile)
+            if signature != _tls_cache["signature"]:
+                context = _build_context(default_ssl_context_factory)
+                if _tls_cache["context"] is not None:
+                    _log.info("Loaded renewed TLS certificate from %s", config.certfile)
+                _tls_cache.update(signature=signature, context=context)
+        except OSError, ssl.SSLError:
+            if _tls_cache["context"] is None:
+                raise
+            _log.exception("Could not load renewed TLS certificate; keeping the current one")
+        return _tls_cache["context"]
 
 
 certfile, keyfile = _tls_files()
