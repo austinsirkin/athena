@@ -5,8 +5,10 @@ on PostgreSQL, with a React + TypeScript front end, packaged as two containers
 and run on Kubernetes.
 
 This README covers the platform layer: the containers, the Kubernetes stack,
-and how to build, run and test them. The data model, API and UI build on top of
-it (see [Extending the platform](#extending-the-platform)).
+and how to build, run and test them. The database schema, PII encryption,
+search and the service layer are described in
+[docs/data-model.md](docs/data-model.md). The API and UI build on top of both
+(see [Extending the platform](#extending-the-platform)).
 
 ## Contents
 
@@ -17,6 +19,7 @@ it (see [Extending the platform](#extending-the-platform)).
 - [Everyday commands](#everyday-commands)
 - [Configuration](#configuration)
 - [Security](#security)
+- [Encryption](#encryption)
 - [Scalability and resilience](#scalability-and-resilience)
 - [Testing](#testing)
 - [Extending the platform](#extending-the-platform)
@@ -26,19 +29,19 @@ it (see [Extending the platform](#extending-the-platform)).
 ## Architecture
 
 ```
-            host: http://127.0.0.1  (loopback only)
+           host: https://127.0.0.1  (loopback only, HTTPS only)
                         │
-          kind node port 30080 ─► Service athena-app-nodeport (local overlay)
+          kind node port 30443 ─► Service athena-app-nodeport (local overlay)
                         │
-  future: Gateway / Ingress / load balancer ─► Service athena-app (ClusterIP :80)
+  future: Gateway / load balancer (TLS) ─► Service athena-app (ClusterIP :443)
                         │
        ┌────────────────┴────────────────┐
        │ Deployment athena-app (2..10)   │  image athena_app
-       │ Gunicorn ─ Django + DRF         │  React build served by WhiteNoise
+       │ Gunicorn (TLS) ─ Django + DRF   │  React build served by WhiteNoise
        │ /healthz  /readyz  /api/  /...  │
        └────────────────┬────────────────┘
-                        │ TCP 5432, allowed only for pods labelled
-                        │ athena.io/db-client=true (NetworkPolicy)
+                        │ TCP 5432, mutual TLS 1.3, allowed only for pods
+                        │ labelled athena.io/db-client=true (NetworkPolicy)
        ┌────────────────┴────────────────┐
        │ StatefulSet athena-db (1)       │  image athena_db
        │ PostgreSQL 18, PVC 5Gi          │  Service athena-db (ClusterIP only)
@@ -64,7 +67,15 @@ named `athena-app` and `athena-db`.
 backend/                 Django project
   athena/settings/       base (env-driven, secure defaults), production, development, test
   athena/config/         small pure helpers: env parsing, database config
-  core/                  platform app: health checks, SPA shell, wait_for_db command
+  core/                  shared: ids, errors, text cleaning, field encryption, SQL triggers,
+                         health checks, SPA shell, wait_for_db / reencrypt_pii /
+                         rebuild_blind_indexes commands
+  accounts/              users, roles, avatars, sign-up (first user becomes Admin)
+  cases/                 cases, case search and dashboard, deletion log
+  projects/              projects and membership
+  tagging/               tag categories (incl. exclusive workflow steps) and tags
+  attributes/            Admin-defined custom fields (EAV)
+  audit/                 append-only change history
   requirements/          hash-locked exports of uv.lock (prod, dev)
   gunicorn.conf.py
 frontend/                React + TypeScript (Vite, Vitest)
@@ -73,9 +84,9 @@ docker/db/               athena_db: Dockerfile, postgresql.conf, pg_hba.conf, in
 infra/k8s/base/          namespace, network policies, db, app, migrate job (kustomize)
 infra/k8s/overlays/local local cluster: image tags, generated secrets, NodePort
 infra/k8s/components/    optional Gateway API exposure
-infra/kind/cluster.yaml  kind cluster publishing the app on 127.0.0.1:80
+infra/kind/cluster.yaml  kind cluster: HTTPS on 127.0.0.1:443, Secrets encrypted in etcd
 infra/tests/             manifest invariants and athena_db behaviour tests
-scripts/                 secrets generation, backend test runner, smoke test
+scripts/                 secrets, certificates and etcd key generation, test runners, smoke test
 Makefile                 entry point for everything
 ```
 
@@ -93,14 +104,21 @@ Nothing calls a cloud service. Everything runs on your machine.
 
 ```bash
 make up      # create the kind cluster, build both images, load them, deploy
-make smoke   # check http://127.0.0.1 and the database isolation
+make smoke   # check https://127.0.0.1, database isolation and encryption
 ```
 
-`make up` generates random secrets the first time (see
-[Configuration](#configuration)), runs the migration Job, and waits until the
-app is ready. Open <http://127.0.0.1/>.
+`make up` generates random secrets, a private certificate authority with the
+TLS certificates, and the etcd encryption key the first time (see
+[Configuration](#configuration) and [Encryption](#encryption)), runs the
+migration Job, and waits until the app is ready. Open <https://127.0.0.1/>.
 
-Port 80 on 127.0.0.1 must be free. To use another port, change `hostPort` in
+The app only speaks HTTPS. To avoid the browser warning, trust the local CA
+at `infra/k8s/overlays/local/.secrets/tls/ca.crt` (on macOS:
+`sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain <ca.crt>`;
+on Linux: copy it to `/usr/local/share/ca-certificates/athena.crt` and run
+`sudo update-ca-certificates`).
+
+Port 443 on 127.0.0.1 must be free. To use another port, change `hostPort` in
 `infra/kind/cluster.yaml` before creating the cluster.
 
 ## Everyday commands
@@ -132,16 +150,21 @@ never stored in an image layer.
 
 ### Secrets
 
-`scripts/gen-secrets.sh` (run by `make deploy` and `make secrets`) writes two
-files under `infra/k8s/overlays/local/.secrets/`, mode 600, ignored by git:
+`make secrets` (also run by `make deploy`) writes, under
+`infra/k8s/overlays/local/.secrets/` (mode 600, ignored by git):
 
-| File | Keys | Used by |
+| File | Contents | Used by |
 |---|---|---|
 | `db.env` | `POSTGRES_PASSWORD` (superuser), `ATHENA_APP_DB_PASSWORD` | `athena-db` |
-| `app.env` | `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD` (same value as `ATHENA_APP_DB_PASSWORD`) | `athena-app`, `athena-migrate` |
+| `app.env` | `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD` (same as `ATHENA_APP_DB_PASSWORD`), `ATHENA_FIELD_ENCRYPTION_KEYS`, `ATHENA_SEARCH_HMAC_KEY` | `athena-app`, `athena-migrate` |
+| `tls/` | local CA, database server certificate, app client certificate for the database, app HTTPS certificate (`scripts/gen-certs.sh`) | all |
 
-Existing files are never overwritten, because the database keeps the password
-it was initialised with. Kustomize turns them into Secrets with hash-suffixed
+`make cluster-up` also writes `infra/kind/.secrets/encryption-config.yaml`,
+the key the API server uses to encrypt Secrets in etcd.
+
+Existing values are never overwritten: the database keeps the password it was
+initialised with, encrypted data needs its keys, and missing keys added by
+newer versions are filled in. Kustomize turns them into Secrets with hash-suffixed
 names, so a changed secret rolls the pods that use it. Nothing secret is
 committed, and the base manifests contain no Secret objects.
 
@@ -155,15 +178,22 @@ Non-secret values live in the `athena-app-config` ConfigMap
 | `DJANGO_SECRET_KEY` | required | from `app.env` |
 | `DJANGO_SETTINGS_MODULE` | `athena.settings.production` | refuses `DJANGO_DEBUG=true` |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | comma-separated |
-| `DJANGO_CSRF_TRUSTED_ORIGINS` | `http://127.0.0.1,http://localhost` | |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | `https://127.0.0.1,https://localhost` | |
 | `DJANGO_LOG_LEVEL` | `info` | |
-| `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SECURE_COOKIES`, `DJANGO_HSTS_SECONDS`, `DJANGO_TRUST_X_FORWARDED_PROTO` | off / 0 | turn on once TLS terminates in front of the app |
+| `DJANGO_SECURE_COOKIES` | `true` | Secure flag on session and CSRF cookies |
+| `DJANGO_HSTS_SECONDS` | `31536000` | HTTP Strict Transport Security |
+| `DJANGO_TRUST_X_FORWARDED_PROTO` | `false` | set only behind a TLS-terminating proxy |
+| `GUNICORN_CERTFILE` / `GUNICORN_KEYFILE` | required | HTTPS certificate; Gunicorn will not start without it |
+| `ATHENA_FIELD_ENCRYPTION_KEYS` | required | Fernet keys for field-level encryption, comma-separated, newest first |
+| `ATHENA_SEARCH_HMAC_KEY` | required | key for blind indexes over encrypted fields (at least 32 bytes) |
 | `POSTGRES_HOST` | required (`athena-db`) | the ClusterIP Service |
 | `POSTGRES_PORT` | `5432` | |
 | `POSTGRES_DB` | required (`athena_db`) | |
 | `POSTGRES_USER` | required (`athena_app`) | |
 | `POSTGRES_PASSWORD` | required | from `app.env` |
-| `POSTGRES_SSLMODE` | `prefer` | `require`/`verify-full` once the DB has a certificate |
+| `POSTGRES_SSLMODE` | `verify-full` | production settings refuse anything else |
+| `POSTGRES_SSLROOTCERT` | required with `verify-*` | CA that signed the database certificate |
+| `POSTGRES_SSLCERT` / `POSTGRES_SSLKEY` | set together | client certificate for mutual TLS |
 | `POSTGRES_CONN_MAX_AGE` | `60` | seconds; persistent connections |
 | `POSTGRES_CONNECT_TIMEOUT` | `5` | seconds |
 | `POSTGRES_STATEMENT_TIMEOUT_MS` | `30000` | server-side query timeout |
@@ -180,8 +210,9 @@ The `athena_db` image creates, on first start with an empty volume:
 - database `athena_db`, owned by `athena_app`, UTF-8, data checksums on
 - extensions `pg_trgm`, `btree_gin`, `citext` (also in `template1`) and `pg_stat_statements`
 
-It refuses to initialise if `ATHENA_APP_DB_PASSWORD` is missing or shorter
-than 16 characters.
+It refuses to start without `tls.crt`, `tls.key` and `ca.crt` mounted at
+`/etc/athena/tls`, and refuses to initialise if `ATHENA_APP_DB_PASSWORD` is
+missing or shorter than 16 characters.
 
 ## Security
 
@@ -194,8 +225,9 @@ than 16 characters.
   outbound connections. The app may call out only to the database and DNS.
 - **Database authentication.** `pg_hba.conf` allows the `postgres` superuser
   only over the local Unix socket (peer auth). Over the network only
-  `athena_app` may log in, with SCRAM-SHA-256, to its own database.
-  Everything else is rejected.
+  `athena_app` may log in, to its own database, over TLS, with both a
+  SCRAM-SHA-256 password and a client certificate. Everything else, including
+  any unencrypted connection, is rejected.
 - **Locked-down pods.** The namespace enforces the Pod Security "restricted"
   profile. Containers run as non-root fixed UIDs (app 10001, db 999), with a
   read-only root filesystem, all capabilities dropped, no privilege escalation,
@@ -208,6 +240,38 @@ than 16 characters.
   referrer and opener policies, HttpOnly/SameSite session cookies, 12-character
   minimum passwords, DRF requires authentication by default and throttles
   anonymous and user requests. Health endpoints never reveal error details.
+
+## Encryption
+
+Athena is meant to hold medical data, so data is encrypted in transit
+everywhere and sensitive fields are encrypted at rest.
+
+| Data | Protection | Where it is enforced |
+|---|---|---|
+| Browser ↔ app | HTTPS only (TLS 1.2+), HSTS, Secure cookies. There is no plain-HTTP listener. | `backend/gunicorn.conf.py` refuses to start without a certificate |
+| Load balancer ↔ app | Still HTTPS: pods only speak TLS. The Gateway component re-encrypts to the pods and verifies their certificate. | `infra/k8s/components/gateway` |
+| App ↔ database | Mutual TLS 1.3. The app verifies the server's certificate and host name (`verify-full`) and presents its own client certificate; the server requires both the certificate and the password. | `pg_hba.conf` (`hostssl … clientcert=verify-full`), production settings refuse any other `sslmode` |
+| PII and secrets in the database | Field-level encryption (Fernet: AES-128-CBC + HMAC-SHA256) with keys from `ATHENA_FIELD_ENCRYPTION_KEYS`; searchable through keyed hashes (`ATHENA_SEARCH_HMAC_KEY`). Passwords are hashed, never stored. | `backend/core/crypto.py`, `backend/core/fields.py`; see [docs/data-model.md](docs/data-model.md#pii-encryption) |
+| Kubernetes Secrets (passwords, keys, certificates) | Encrypted in etcd by the API server (secretbox: XSalsa20-Poly1305) | `infra/kind/cluster.yaml`, verified by `make smoke` |
+| Secret files on your machine | Mode 600 in git-ignored directories | `scripts/gen-*.sh` |
+
+**Key management.** All keys are generated locally with `openssl` and stored
+only in Kubernetes Secrets (themselves encrypted in etcd). To rotate the
+field-encryption key, prepend a new key to `ATHENA_FIELD_ENCRYPTION_KEYS`
+(new data uses it, old data stays readable), re-encrypt existing rows with
+`python manage.py reencrypt_pii`, then remove the old key.
+`ATHENA_SEARCH_HMAC_KEY` rotates separately: change it, then run
+`python manage.py rebuild_blind_indexes`. Certificates are valid for 825 days; delete the
+files under `.secrets/tls` (except `ca.*` to keep the same CA) and run
+`make deploy` to reissue them. In a shared or production environment, keep
+these keys in a managed KMS or secret store (for example External Secrets
+Operator backed by a KMS) rather than in local files.
+
+**Disk encryption.** PostgreSQL has no built-in whole-database encryption.
+On a laptop, the database volume lives on your disk, so turn on full-disk
+encryption (FileVault, BitLocker or LUKS). In any shared environment, use an
+encrypted StorageClass (cloud volumes encrypted with a KMS key, or LUKS on the
+nodes). Sensitive fields remain encrypted by the application either way.
 
 ## Scalability and resilience
 
@@ -236,10 +300,10 @@ than 16 characters.
 
 | Suite | Command | What it covers |
 |---|---|---|
-| Backend | `make test-backend` | Runs pytest inside the `athena_app` test image against a real `athena_db` container: env parsing (every failure path), database config, health and migration checks (success, DB down, unexpected errors, pending migrations), probe endpoints, SPA fallback, security headers, `wait_for_db` retries, settings refusing unsafe configuration |
+| Backend | `make test-backend` | Runs pytest inside the `athena_app` test image against a real `athena_db` container over mutual TLS: the connection is TLS 1.3 with a client certificate; plaintext, missing client certificate and host-name mismatch are all refused; encryption-key validation; HTTPS-only Gunicorn config; env parsing (every failure path), database config, health and migration checks (success, DB down, unexpected errors, pending migrations), probe endpoints, SPA fallback, security headers, `wait_for_db` retries, settings refusing unsafe configuration |
 | Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
-| Infrastructure | `make test-infra` | Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses bad passwords, superuser network login is rejected, the app role is unprivileged and cannot reach other databases |
-| End to end | `make up && make smoke` | Against a running cluster: the app answers on 127.0.0.1, `/readyz` reports the database and migrations OK, a labelled pod reaches the database, an unlabelled pod is blocked, only 127.0.0.1:80 is published |
+| Infrastructure | `make test-infra` | Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
+| End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published |
 | Lint | `make lint` | Ruff |
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request,
@@ -278,18 +342,19 @@ app and database individually and runs the smoke test again.
 - **One PostgreSQL primary.** Running replicated PostgreSQL by hand is error
   prone. For high availability, move to an operator such as CloudNativePG,
   which keeps the same Service name and credentials model.
-- **Plain TCP inside the cluster.** Traffic between app and database stays on
-  the cluster network and is restricted by NetworkPolicy. TLS is the next step
-  (see below).
+- **Local certificate authority.** Certificates come from a CA generated on
+  your machine, so the browser warns until you trust it. In production, use
+  cert-manager with a real issuer for public names and keep the internal CA
+  for the database.
 - **Django 5.2.17** is pinned as the specification requires. Later 5.2.x patch
   releases exist and should be adopted when allowed.
 
 ## Not yet done
 
-- TLS between the app and the database (`ssl = on` with a mounted certificate,
-  then `POSTGRES_SSLMODE=verify-full`), and TLS at the edge.
-- Automated database backups (for example `pg_dump` on a CronJob, or WAL
-  archiving through an operator).
+- Automated database backups. When added they must be encrypted (for
+  example an operator's WAL archiving to encrypted object storage, or
+  `pg_dump` piped through `age`).
+- Automatic certificate rotation (cert-manager).
 - Image signing and vulnerability scanning in CI.
 - A production overlay that pulls images from a registry and reads secrets
   from an external secret manager.

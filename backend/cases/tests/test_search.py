@@ -151,6 +151,5 @@ def test_dashboard_shows_ten_most_recent_of_mine(creator, reader, admin):
 def test_id_prefix_detection():
     assert queries.looks_like_id_prefix("c7k")
     assert not queries.looks_like_id_prefix("c")
-    assert not queries.looks_like_id_prefix(
-        "chest"
-    )  # 'H'... contains non-alphabet? no: has 'S','T' ok
+    assert not queries.looks_like_id_prefix("clinic")  # I and L are not in the id alphabet
+    assert not queries.looks_like_id_prefix("p7k")  # project prefix, not a case

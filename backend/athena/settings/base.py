@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from athena.config import env
+from athena.config import crypto, env
 from athena.config.database import postgres_config
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -13,7 +13,7 @@ SECRET_KEY = env.get_str("DJANGO_SECRET_KEY")
 DEBUG = env.get_bool("DJANGO_DEBUG", False)
 ALLOWED_HOSTS = env.get_list("DJANGO_ALLOWED_HOSTS", ["127.0.0.1", "localhost"])
 CSRF_TRUSTED_ORIGINS = env.get_list(
-    "DJANGO_CSRF_TRUSTED_ORIGINS", ["http://127.0.0.1", "http://localhost"]
+    "DJANGO_CSRF_TRUSTED_ORIGINS", ["https://127.0.0.1", "https://localhost"]
 )
 
 INSTALLED_APPS = [
@@ -124,14 +124,21 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {"anon": "60/min", "user": "600/min"},
 }
 
+# --- Encryption keys ----------------------------------------------------------
+# Field-level encryption of PII and other sensitive values (Fernet keys,
+# newest first) and the separate key for blind search indexes.
+ATHENA_FIELD_ENCRYPTION_KEYS = crypto.field_encryption_keys()
+ATHENA_SEARCH_HMAC_KEY = crypto.search_hmac_key()
+
 # --- Security hardening -----------------------------------------------------
-# TLS is terminated in front of the app (ingress/load balancer). Turn these on
-# once that exists; they are env-driven so local http://127.0.0.1 keeps working.
+# The app serves HTTPS itself (Gunicorn TLS), so cookies are Secure and HSTS
+# is on by default. Behind a TLS-terminating proxy, set
+# DJANGO_TRUST_X_FORWARDED_PROTO=true.
 SECURE_SSL_REDIRECT = env.get_bool("DJANGO_SECURE_SSL_REDIRECT", False)
-SESSION_COOKIE_SECURE = env.get_bool("DJANGO_SECURE_COOKIES", False)
+SESSION_COOKIE_SECURE = env.get_bool("DJANGO_SECURE_COOKIES", True)
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
-SECURE_HSTS_SECONDS = env.get_int("DJANGO_HSTS_SECONDS", 0, minimum=0)
-SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
+SECURE_HSTS_SECONDS = env.get_int("DJANGO_HSTS_SECONDS", 31536000, minimum=0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = False
 if env.get_bool("DJANGO_TRUST_X_FORWARDED_PROTO", False):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SESSION_COOKIE_HTTPONLY = True

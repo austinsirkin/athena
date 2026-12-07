@@ -7,11 +7,18 @@ os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
 os.environ.setdefault("POSTGRES_DB", "athena_db")
 os.environ.setdefault("POSTGRES_USER", "athena_app")
 os.environ.setdefault("POSTGRES_PASSWORD", "athena_test_password")
-# Fixed, test-only keys (never used outside tests).
+# TLS to the test database is verified like production. scripts/test-backend.sh
+# mounts certificates at /etc/athena/tls; override for other setups.
+os.environ.setdefault("POSTGRES_SSLMODE", "verify-full")
+os.environ.setdefault("POSTGRES_SSLROOTCERT", "/etc/athena/tls/ca.crt")
+os.environ.setdefault("POSTGRES_SSLCERT", "/etc/athena/tls/db-client.crt")
+os.environ.setdefault("POSTGRES_SSLKEY", "/etc/athena/tls/db-client.key")
+# Deterministic, test-only keys (never used outside the test suite).
 os.environ.setdefault(
-    "ATHENA_FIELD_ENCRYPTION_KEYS", "dGVzdC1vbmx5LWZpZWxkLWtleS0wMDAwMDAwMDAwMDA="
+    "ATHENA_FIELD_ENCRYPTION_KEYS",
+    "dGVzdC1vbmx5LWZpZWxkLWtleS0wMS0zMi1ieXRlcyE=,dGVzdC1vbmx5LWZpZWxkLWtleS0wMi0zMi1ieXRlcyE=",
 )
-os.environ.setdefault("ATHENA_SEARCH_HMAC_KEY", "dGVzdC1vbmx5LXNlYXJjaC1obWFjLWtleS0wMDAwMDAw")
+os.environ.setdefault("ATHENA_SEARCH_HMAC_KEY", "dGVzdC1vbmx5LXNlYXJjaC1obWFjLWtleS0zMi1ieXRlcyE")
 
 from .base import *  # noqa: E402,F403
 

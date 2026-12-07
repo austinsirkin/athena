@@ -34,7 +34,7 @@ filterwarnings = [
 
 [tool.coverage.run]
 branch = true
-source = ["athena", "core"]
+source = ["athena", "core", "accounts", "attributes", "audit", "cases", "projects", "tagging"]
 omit = ["*/migrations/*", "*/tests/*"]
 
 [tool.ruff]
@@ -48,4 +48,5 @@ ignore = ["S101"]
 [tool.ruff.lint.per-file-ignores]
 "*/tests/*" = ["S105", "S106"]
 "*/migrations/*" = ["E501"]
+"conftest.py" = ["S105"]
 "athena/settings/*" = ["S105"]

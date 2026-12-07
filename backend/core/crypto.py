@@ -29,7 +29,6 @@ import base64
 import binascii
 import hashlib
 import hmac
-import os
 import unicodedata
 from functools import lru_cache
 
@@ -51,8 +50,9 @@ class DecryptionError(Exception):
 
 
 def _setting(name: str) -> object:
-    value = getattr(settings, name, None)
-    return value if value not in (None, "", []) else os.environ.get(name, "")
+    # Loaded and format-checked at startup by athena.config.crypto; parsed
+    # again here so a bad override (tests, shell) still fails closed.
+    return getattr(settings, name, None)
 
 
 def parse_encryption_keys(raw: object) -> list[str]:

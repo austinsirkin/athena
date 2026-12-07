@@ -11,8 +11,11 @@ LABEL org.opencontainers.image.title="athena_db" \
 COPY --chown=root:root --chmod=0644 conf/postgresql.conf /etc/postgresql/postgresql.conf
 COPY --chown=root:root --chmod=0644 conf/pg_hba.conf /etc/postgresql/pg_hba.conf
 COPY --chown=root:root --chmod=0755 initdb/ /docker-entrypoint-initdb.d/
+COPY --chown=root:root --chmod=0755 athena-entrypoint.sh /usr/local/bin/athena-entrypoint.sh
 
-# The superuser stays on the local socket; only athena_app may log in over TCP.
+# TLS is mandatory: mount tls.crt, tls.key and ca.crt at /etc/athena/tls.
+# The superuser stays on the local socket; only athena_app may log in over TCP,
+# and only over TLS with a client certificate issued by that CA.
 ENV POSTGRES_USER=postgres \
     POSTGRES_DB=postgres \
     POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8 --data-checksums"
@@ -22,6 +25,7 @@ USER 999:999
 EXPOSE 5432
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
-  CMD pg_isready -h 127.0.0.1 -p 5432 -d athena_db -U athena_app || exit 1
+  CMD ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-d", "athena_db", "-U", "athena_app"]
 
+ENTRYPOINT ["athena-entrypoint.sh"]
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]

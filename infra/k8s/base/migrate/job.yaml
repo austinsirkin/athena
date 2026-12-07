@@ -25,6 +25,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -54,7 +55,14 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: db-tls
+              mountPath: /etc/athena/db-tls
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+        - name: db-tls
+          secret:
+            secretName: athena-app-db-tls
+            defaultMode: 0440

@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
 # End-to-end checks against a running local cluster:
-#   1. the app answers on http://127.0.0.1 and reports the database ready
-#   2. a pod labelled as a DB client can reach athena-db:5432
-#   3. an unlabelled pod in the same namespace cannot (NetworkPolicy)
-#   4. nothing but the app port is published on the host
+#   1. the app answers over HTTPS on 127.0.0.1 (certificate verified against
+#      the local CA) and reports the database and migrations ready
+#   2. plain HTTP is not served
+#   3. a pod labelled as a DB client can reach athena-db:5432; an unlabelled
+#      pod in the same namespace cannot (NetworkPolicy)
+#   4. every app connection to PostgreSQL uses TLS 1.3 with a client cert
+#   5. Kubernetes Secrets are encrypted in etcd
+#   6. nothing but 127.0.0.1:443 is published on the host
 set -Eeuo pipefail
 
 CLUSTER="${1:-athena}"
 NAMESPACE="${2:-athena}"
-BASE_URL="${BASE_URL:-http://127.0.0.1}"
+BASE_URL="${BASE_URL:-https://127.0.0.1}"
+CA_CERT="${CA_CERT:-infra/k8s/overlays/local/.secrets/tls/ca.crt}"
 DB_IMAGE="${DB_IMAGE:-athena_db:0.1.0}"
-KUBECTL=(kubectl --context "kind-${CLUSTER}" -n "$NAMESPACE")
+CONTEXT="kind-${CLUSTER}"
+KUBECTL=(kubectl --context "$CONTEXT" -n "$NAMESPACE")
 failures=0
 
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*" >&2; failures=$((failures + 1)); }
 
-expect_http() {
+expect_https() {
   local path="$1" expected="$2" body
-  body="$(curl -fsS --max-time 5 "${BASE_URL}${path}" 2>&1)" || { fail "GET ${path}: ${body}"; return; }
+  body="$(curl -fsS --max-time 5 --cacert "$CA_CERT" "${BASE_URL}${path}" 2>&1)" \
+    || { fail "GET ${path}: ${body}"; return; }
   if grep -q -- "$expected" <<<"$body"; then pass "GET ${path} contains ${expected}"; else fail "GET ${path}: ${body}"; fi
 }
 
@@ -31,26 +38,63 @@ probe_db_from_pod() {
     >/dev/null 2>&1
 }
 
-expect_http /healthz '"status": "ok"'
-expect_http /readyz '"migrations", "ok": true'
-expect_http /api/v1/meta '"name":"Athena"'
-expect_http / '<title>Athena</title>'
+db_sql() {
+  "${KUBECTL[@]}" exec statefulset/athena-db -- psql -U postgres -d athena_db -tAc "$1"
+}
 
+# 1-2. HTTPS only
+expect_https /healthz '"status": "ok"'
+expect_https /readyz '"migrations", "ok": true'
+expect_https /api/v1/meta '"name":"Athena"'
+expect_https / '<title>Athena</title>'
+if curl -fsS --max-time 5 "http://127.0.0.1/healthz" >/dev/null 2>&1; then
+  fail "plain HTTP is being served on 127.0.0.1:80"
+else
+  pass "plain HTTP is not served"
+fi
+if curl -fsS --max-time 5 --cacert "$CA_CERT" --tlsv1.0 --tls-max 1.1 "${BASE_URL}/healthz" >/dev/null 2>&1; then
+  fail "legacy TLS (1.0/1.1) accepted"
+else
+  pass "legacy TLS (1.0/1.1) refused"
+fi
+
+# 3. network isolation
 if probe_db_from_pod '{"athena.io/db-client":"true"}'; then
   pass "labelled client reaches athena-db:5432"
 else
   fail "labelled client could not reach athena-db:5432"
 fi
-
 if probe_db_from_pod '{"app.kubernetes.io/name":"intruder"}'; then
   fail "unlabelled pod reached athena-db:5432 (NetworkPolicy not enforced?)"
 else
   pass "unlabelled pod is blocked from athena-db:5432"
 fi
 
+# 4. database connections encrypted (warm a connection first)
+curl -fsS --max-time 5 --cacert "$CA_CERT" "${BASE_URL}/readyz" >/dev/null || true
+summary="$(db_sql "SELECT count(*) FILTER (WHERE s.ssl AND s.version = 'TLSv1.3' AND s.client_dn LIKE '%CN=athena_app%'), count(*) FILTER (WHERE NOT s.ssl) FROM pg_stat_activity a JOIN pg_stat_ssl s USING (pid) WHERE a.usename = 'athena_app'" 2>&1 || true)"
+if [[ "$summary" =~ ^([1-9][0-9]*)\|0$ ]]; then
+  pass "all ${BASH_REMATCH[1]} app DB connection(s) use TLS 1.3 with a client certificate"
+else
+  fail "app DB connections not all mutual TLS 1.3 (secure|plaintext = ${summary})"
+fi
+
+# 5. Secrets encrypted at rest in etcd
+secret="$("${KUBECTL[@]}" get secrets -o name | sed -n 's|secret/\(athena-app-secrets-.*\)|\1|p' | head -n 1)"
+raw="$(kubectl --context "$CONTEXT" -n kube-system exec "etcd-${CLUSTER}-control-plane" -- etcdctl \
+  --endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+  --cert=/etc/kubernetes/pki/etcd/server.crt --key=/etc/kubernetes/pki/etcd/server.key \
+  get "/registry/secrets/${NAMESPACE}/${secret}" --print-value-only 2>/dev/null | head -c 64 | tr -cd '[:print:]' || true)"
+if [[ "$raw" == k8s:enc:secretbox:v1:* ]]; then
+  pass "Secret ${secret} is encrypted in etcd (secretbox)"
+else
+  fail "Secret ${secret} is NOT encrypted in etcd (starts with: ${raw:0:24})"
+fi
+
+# 6. host exposure
 published="$(docker port "${CLUSTER}-control-plane" | grep -v '6443/tcp' || true)"
-if [ "$published" = "30080/tcp -> 127.0.0.1:80" ]; then
-  pass "only 127.0.0.1:80 is published on the host"
+if [ "$published" = "30443/tcp -> 127.0.0.1:443" ]; then
+  pass "only 127.0.0.1:443 is published on the host"
 else
   fail "unexpected host ports: ${published}"
 fi

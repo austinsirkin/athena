@@ -47,7 +47,7 @@ spec:
           image: athena_app
           imagePullPolicy: IfNotPresent
           ports:
-            - name: http
+            - name: https
               containerPort: 8000
               protocol: TCP
           envFrom:
@@ -67,18 +67,21 @@ spec:
             limits:
               cpu: "1"
               memory: 512Mi
-          # Probes send Host: localhost so they pass ALLOWED_HOSTS.
+          # HTTPS probes (kubelet does not verify the certificate). Host:
+          # localhost passes ALLOWED_HOSTS.
           startupProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: https
+              scheme: HTTPS
               httpHeaders: [{ name: Host, value: localhost }]
             periodSeconds: 2
             failureThreshold: 30
           readinessProbe: # DB reachable and schema migrated
             httpGet:
               path: /readyz
-              port: http
+              port: https
+              scheme: HTTPS
               httpHeaders: [{ name: Host, value: localhost }]
             periodSeconds: 10
             timeoutSeconds: 3
@@ -86,7 +89,8 @@ spec:
           livenessProbe: # process only; a DB outage must not restart pods
             httpGet:
               path: /healthz
-              port: http
+              port: https
+              scheme: HTTPS
               httpHeaders: [{ name: Host, value: localhost }]
             periodSeconds: 20
             timeoutSeconds: 3
@@ -98,7 +102,21 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: https-tls
+              mountPath: /etc/athena/https
+              readOnly: true
+            - name: db-tls
+              mountPath: /etc/athena/db-tls
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 128Mi
+        - name: https-tls
+          secret:
+            secretName: athena-app-https
+            defaultMode: 0440
+        - name: db-tls # CA + client certificate for mutual TLS to athena-db
+          secret:
+            secretName: athena-app-db-tls
+            defaultMode: 0440 # root-owned, group fsGroup: accepted by libpq

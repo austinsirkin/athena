@@ -47,6 +47,10 @@ ENV PATH=/opt/venv/bin:$PATH \
     DJANGO_MEDIA_ROOT=/app/media \
     ATHENA_VERSION=${ATHENA_VERSION}
 
+# HTTPS only: mount the certificate and key (e.g. at /etc/athena/https) and
+# set GUNICORN_CERTFILE / GUNICORN_KEYFILE. Database TLS files are passed via
+# POSTGRES_SSLROOTCERT / POSTGRES_SSLCERT / POSTGRES_SSLKEY.
+
 # Unprivileged, fixed uid/gid so Kubernetes can enforce runAsNonRoot.
 RUN groupadd --system --gid 10001 athena \
  && useradd --system --uid 10001 --gid athena --no-create-home --shell /usr/sbin/nologin athena
@@ -57,8 +61,9 @@ COPY --chown=root:root backend/ /app/
 COPY --from=frontend --chown=root:root /src/dist /app/frontend_dist
 
 # Collect static assets at build time (needs settings to import, not a DB).
-RUN DJANGO_SECRET_KEY=build-only POSTGRES_HOST=unused POSTGRES_DB=unused \
-    POSTGRES_USER=unused POSTGRES_PASSWORD=unused \
+RUN DJANGO_SETTINGS_MODULE=athena.settings.development \
+    POSTGRES_HOST=unused POSTGRES_DB=unused POSTGRES_USER=unused POSTGRES_PASSWORD=unused \
+    POSTGRES_SSLMODE=disable \
     python manage.py collectstatic --noinput --verbosity 0 \
  && python -m compileall -q /app \
  && mkdir -p /app/media && chown athena:athena /app/media
@@ -67,7 +72,7 @@ USER 10001:10001
 EXPOSE 8000
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
-  CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/healthz', headers={'Host': 'localhost'}), timeout=2).status == 200 else 1)"]
+  CMD ["python", "/app/healthcheck.py"]
 
 CMD ["gunicorn", "--config", "/app/gunicorn.conf.py", "athena.wsgi:application"]
 
