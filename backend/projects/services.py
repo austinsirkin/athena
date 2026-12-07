@@ -84,7 +84,9 @@ def update_project(
     admin = require_role(actor, Role.ADMIN)
     project = get_entity(EntityType.PROJECT, public_id, for_update=True)
     if expected_version is not None and project.version != expected_version:
-        raise Conflict("This project was changed by someone else. Reload and try again.")
+        raise Conflict(
+            "This project was changed by someone else. Reload and try again.", code="stale_version"
+        )
     unknown = set(changes) - set(EDITABLE) - {"attributes"}
     if unknown:
         raise ValidationFailed(
@@ -117,6 +119,29 @@ def update_project(
         changes=diff,
     )
     return project
+
+
+@transaction.atomic
+def edit_project(
+    actor: User,
+    public_id: str,
+    changes: Mapping[str, object],
+    *,
+    tags: object = None,
+    expected_version: int | None = None,
+) -> Project:
+    """One save of the project edit form: fields, custom fields and the
+    complete tag set, all or nothing. ``tags=None`` leaves tags unchanged."""
+    from tagging.services import set_tags
+
+    if not isinstance(changes, Mapping) or (not changes and tags is None):
+        raise ValidationFailed("Nothing to update.")
+    if changes:
+        update_project(actor, public_id, changes, expected_version=expected_version)
+        expected_version = None  # already checked under the row lock
+    if tags is not None:
+        set_tags(actor, EntityType.PROJECT, public_id, tags, expected_version=expected_version)
+    return get_project(public_id)
 
 
 @transaction.atomic

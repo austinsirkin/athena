@@ -25,6 +25,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "django.contrib.postgres",
     "rest_framework",
+    "drf_spectacular",
     "core",
     "audit",
     "tagging",
@@ -32,6 +33,7 @@ INSTALLED_APPS = [
     "accounts",
     "projects",
     "cases",
+    "api",
 ]
 
 AUTH_USER_MODEL = "accounts.User"
@@ -110,19 +112,60 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = env.get_int("DJANGO_UPLOAD_MAX_BYTES", 5 * 1024 * 
 FILE_UPLOAD_MAX_MEMORY_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
 
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework.authentication.SessionAuthentication",
-    ],
-    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["api.authentication.AthenaSessionAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["api.permissions.ActiveUser"],
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
-    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
-    "PAGE_SIZE": 20,
+    # JSON only: form posts are what cross-site forms can send.
+    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    "EXCEPTION_HANDLER": "api.errors.exception_handler",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_CLASSES": [
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ],
-    "DEFAULT_THROTTLE_RATES": {"anon": "60/min", "user": "600/min"},
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": env.get_str("ATHENA_RATE_ANON", "60/min"),
+        "user": env.get_str("ATHENA_RATE_USER", "600/min"),
+        "login": env.get_str("ATHENA_RATE_LOGIN", "10/min"),
+        "signup": env.get_str("ATHENA_RATE_SIGNUP", "20/hour"),
+    },
+    # Number of trusted reverse proxies in front of the app, so per-IP limits
+    # use the real client address from X-Forwarded-For. Unset = REMOTE_ADDR.
+    "NUM_PROXIES": env.get_int("DJANGO_NUM_PROXIES", 0, minimum=0) or None,
 }
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Athena API",
+    "DESCRIPTION": (
+        "Case management API. Session cookie auth; send the csrftoken cookie value as "
+        "X-CSRFToken on every POST, PUT, PATCH and DELETE. Errors are "
+        '{"code", "message", "field_errors"?}. Only public ids appear in payloads.'
+    ),
+    "VERSION": "1",
+    "SCHEMA_PATH_PREFIX": "/api/v1",
+    "SERVE_INCLUDE_SCHEMA": False,
+    "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
+    "SERVE_AUTHENTICATION": [],
+    "COMPONENT_SPLIT_REQUEST": True,
+    "ENUM_NAME_OVERRIDES": {
+        "RoleEnum": "accounts.models.Role",
+        "EntityTypeEnum": "core.entities.EntityType",
+    },
+}
+
+# Shared cache for rate limits, so limits hold across every app pod. The
+# table is created by the api app's migration.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "athena_cache",
+    }
+}
+
+# Per-account sign-in lockout (accounts.services.lockout).
+ATHENA_LOGIN_MAX_FAILURES = env.get_int("ATHENA_LOGIN_MAX_FAILURES", 5, minimum=1)
+ATHENA_LOGIN_WINDOW_SECONDS = env.get_int("ATHENA_LOGIN_WINDOW_SECONDS", 15 * 60, minimum=1)
+ATHENA_LOGIN_LOCK_SECONDS = env.get_int("ATHENA_LOGIN_LOCK_SECONDS", 15 * 60, minimum=1)
 
 # --- Encryption keys ----------------------------------------------------------
 # Field-level encryption of PII and other sensitive values (Fernet keys,
@@ -162,7 +205,11 @@ LOGGING = {
     },
     "handlers": {"stdout": {"class": "logging.StreamHandler", "formatter": "plain"}},
     "root": {"handlers": ["stdout"], "level": LOG_LEVEL},
-    "loggers": {"django.db.backends": {"level": "WARNING"}},
+    "loggers": {
+        "django.db.backends": {"level": "WARNING"},
+        # Request logs can echo URLs and bodies; keep them to warnings.
+        "django.request": {"level": "WARNING"},
+    },
 }
 
 ATHENA_VERSION = env.get_str("ATHENA_VERSION", "0.1.0")

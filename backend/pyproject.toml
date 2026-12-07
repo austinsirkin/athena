@@ -12,6 +12,7 @@ dependencies = [
     "Pillow==12.3.0",
     "cryptography==46.0.7",
     "argon2-cffi==25.1.0",
+    "drf-spectacular==0.30.0",
 ]
 
 [dependency-groups]

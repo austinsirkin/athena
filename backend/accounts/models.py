@@ -167,3 +167,28 @@ class UserAttributeValue(EncryptedAttributeValue):
     class Meta:
         db_table = "athena_user_attribute_value"
         constraints = EncryptedAttributeValue.value_constraints("user_attr")
+
+
+class LoginLockout(models.Model):
+    """Failed sign-in counter per account, shared by every app pod.
+
+    ``key`` is the account's email blind index (an HMAC), so the table holds
+    no PII and attempts on addresses with no account are counted the same
+    way as real ones: a lockout reveals nothing about which emails exist.
+    """
+
+    key = models.CharField(max_length=64, unique=True)
+    failures = models.PositiveIntegerField(default=0)
+    window_started_at = models.DateTimeField()
+    locked_until = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "athena_login_lockout"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(key__regex=r"^[0-9a-f]{64}$"), name="login_lockout_key_format"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"lockout {self.key[:8]}"

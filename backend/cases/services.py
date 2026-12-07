@@ -22,12 +22,13 @@ from core.entities import EntityType
 from core.exceptions import Conflict, ValidationFailed
 from core.registry import get_entity
 from core.text import clean_text
-from tagging.services import _check_can_apply, attach_tag, get_tag
+from tagging.services import _check_can_apply, attach_tag, get_tag, set_tags
 
 from .models import DESCRIPTION_MAX_LENGTH, TITLE_MAX_LENGTH, Case, CaseDeletionLog
 
 CORE_FIELDS = ("title", "description", "project", "assignee")
 MAX_TAGS_ON_CREATE = 50
+STALE_MESSAGE = "This case was changed by someone else. Reload and try again."
 
 
 # --- field helpers --------------------------------------------------------------------
@@ -136,7 +137,7 @@ def update_case(
     editor = require_role(actor, Role.CREATOR)
     case = get_entity(EntityType.CASE, public_id, for_update=True)
     if expected_version is not None and case.version != expected_version:
-        raise Conflict("This case was changed by someone else. Reload and try again.")
+        raise Conflict(STALE_MESSAGE, code="stale_version")
     if not isinstance(changes, Mapping) or not changes:
         raise ValidationFailed("Nothing to update.")
     unknown = set(changes) - set(CORE_FIELDS) - {"attributes"}
@@ -175,7 +176,7 @@ def delete_case(
     admin = require_role(actor, Role.ADMIN)
     case = get_entity(EntityType.CASE, public_id, for_update=True)
     if expected_version is not None and case.version != expected_version:
-        raise Conflict("This case was changed by someone else. Reload and try again.")
+        raise Conflict(STALE_MESSAGE, code="stale_version")
     log = CaseDeletionLog.objects.create(
         case_public_id=case.public_id, deleted_by=admin, deleted_by_public_id=admin.public_id
     )
@@ -189,6 +190,36 @@ def delete_case(
     )
     case.delete()
     return log
+
+
+@transaction.atomic
+def edit_case(
+    actor: User,
+    public_id: str,
+    changes: Mapping[str, object],
+    *,
+    tags: object = None,
+    expected_version: int | None = None,
+) -> Case:
+    """One save of the case edit form: core fields, custom fields and the
+    complete tag set, all or nothing. ``tags=None`` leaves tags unchanged."""
+    if not isinstance(changes, Mapping):
+        raise ValidationFailed("Nothing to update.")
+    if not changes and tags is None:
+        raise ValidationFailed("Nothing to update.")
+    if changes:
+        update_case(actor, public_id, changes, expected_version=expected_version)
+        expected_version = None  # already checked under the row lock
+    if tags is not None:
+        set_tags(actor, EntityType.CASE, public_id, tags, expected_version=expected_version)
+    return get_case(public_id)
+
+
+def deletion_log(actor: User, *, limit: int = 50) -> list[CaseDeletionLog]:
+    """Admins only: the most recent case deletions (case id, who, when)."""
+    require_role(actor, Role.ADMIN)
+    limit = max(1, min(int(limit), 500))
+    return list(CaseDeletionLog.objects.select_related("deleted_by")[:limit])
 
 
 # --- reads ---------------------------------------------------------------------------------

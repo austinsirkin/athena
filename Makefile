@@ -56,8 +56,19 @@ test-frontend: ## Frontend type-check and unit tests
 test-infra: build-test ## Manifest invariants + athena_db image behaviour
 	cd backend && uv run --frozen pytest -c ../infra/pytest.ini ../infra/tests
 
-lint: ## Ruff lint and format check
+lint: openapi-check ## Ruff lint and format check, OpenAPI drift check
 	cd backend && uv run --frozen ruff check . ../infra && uv run --frozen ruff format --check . ../infra
+
+SPECTACULAR := cd backend && DJANGO_SETTINGS_MODULE=athena.settings.test uv run --frozen \
+  python manage.py spectacular --format openapi-json --validate --fail-on-warn
+
+.PHONY: openapi openapi-check
+openapi: ## Regenerate docs/openapi.json from the code
+	$(SPECTACULAR) --file ../docs/openapi.json
+
+openapi-check: ## Fail if docs/openapi.json is out of date
+	$(SPECTACULAR) --file /tmp/athena-openapi.json
+	diff -q docs/openapi.json /tmp/athena-openapi.json
 
 # --- Local cluster -------------------------------------------------------------
 .PHONY: cluster-up cluster-down secrets load deploy migrate up down

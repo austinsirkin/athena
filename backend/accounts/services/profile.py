@@ -99,3 +99,30 @@ def update_user(actor: User, target_public_id: str, changes: Mapping[str, object
         changes=changed,
     )
     return target
+
+
+@transaction.atomic
+def edit_user(
+    actor: User,
+    target_public_id: str,
+    changes: Mapping[str, object],
+    *,
+    attributes: Mapping[str, object] | None = None,
+    tags: object = None,
+) -> User:
+    """One save of the user edit form: profile fields, custom fields (Admin)
+    and the complete tag set (Admin), all or nothing."""
+    from attributes.services import set_attributes
+    from tagging.services import set_tags
+
+    if not isinstance(changes, Mapping):
+        raise ValidationFailed("Nothing to update.")
+    if not changes and attributes is None and tags is None:
+        raise ValidationFailed("Nothing to update.")
+    if changes:
+        update_user(actor, target_public_id, changes)
+    if attributes is not None:
+        set_attributes(actor, EntityType.USER, target_public_id, attributes)
+    if tags is not None:
+        set_tags(actor, EntityType.USER, target_public_id, tags)
+    return get_entity(EntityType.USER, target_public_id)

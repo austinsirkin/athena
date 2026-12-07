@@ -45,6 +45,7 @@ CATEGORY_FLAGS = (
     "applies_to_users",
     "applies_to_projects",
 )
+MAX_TAGS_PER_RECORD = 50
 
 
 # --- validation helpers -------------------------------------------------------
@@ -311,19 +312,95 @@ def apply_tag(actor: User, entity_type: object, entity_public_id: str, tag_publi
     return attach_tag(fresh, kind, entity, tag)
 
 
+def _check_can_remove(actor: User, tag: Tag) -> None:
+    if tag.category_id and tag.category.is_restricted and actor.role != Role.ADMIN:
+        raise PermissionDenied("Only Admins can remove tags from this category.")
+
+
 @transaction.atomic
 def remove_tag(actor: User, entity_type: object, entity_public_id: str, tag_public_id: str) -> bool:
     kind = parse_entity_type(entity_type)
     tag = get_tag(tag_public_id)
     fresh = require_role(actor, TAGGING_ROLE[kind])
-    if tag.category_id and tag.category.is_restricted and fresh.role != Role.ADMIN:
-        raise PermissionDenied("Only Admins can remove tags from this category.")
+    _check_can_remove(fresh, tag)
     entity = get_entity(kind, entity_public_id, for_update=True)
     deleted, _ = tagging_model(kind).objects.filter(entity=entity, tag=tag).delete()
     if deleted:
         touch(entity, fresh)
         _audit_tag(kind, entity, Action.UNTAGGED, fresh, tag)
     return bool(deleted)
+
+
+def clean_tag_ids(raw: object) -> list[str]:
+    """A list of tag public ids, de-duplicated in order. Raises ``ValidationFailed``."""
+    if not isinstance(raw, list | tuple) or not all(isinstance(t, str) for t in raw):
+        raise ValidationFailed.for_field("tags", "Must be a list of tag ids.")
+    ids = list(dict.fromkeys(raw))
+    if len(ids) > MAX_TAGS_PER_RECORD:
+        raise ValidationFailed.for_field("tags", f"At most {MAX_TAGS_PER_RECORD} tags.")
+    return ids
+
+
+def check_one_per_exclusive_category(tags: list[Tag]) -> None:
+    """Refuse a tag set holding two steps of the same exclusive category."""
+    seen: set[int] = set()
+    for tag in tags:
+        if tag.category_id and tag.category.is_exclusive:
+            if tag.category_id in seen:
+                raise ValidationFailed.for_field(
+                    "tags", f'Choose only one tag from "{tag.category.name}".'
+                )
+            seen.add(tag.category_id)
+
+
+def check_version(entity, expected_version: int | None) -> None:
+    if expected_version is not None and getattr(entity, "version", None) != expected_version:
+        raise Conflict(
+            "This record was changed by someone else. Reload and try again.",
+            code="stale_version",
+        )
+
+
+@transaction.atomic
+def set_tags(
+    actor: User,
+    entity_type: object,
+    entity_public_id: str,
+    tag_public_ids: object,
+    *,
+    expected_version: int | None = None,
+) -> bool:
+    """Make the record's tags exactly ``tag_public_ids`` (the edit form's tag
+    picker). Every addition and removal is permission-checked before anything
+    changes, the version is bumped once, and each change is audited.
+    Returns True if anything changed."""
+    kind = parse_entity_type(entity_type)
+    fresh = require_role(actor, TAGGING_ROLE[kind])
+    wanted = [get_tag(t) for t in clean_tag_ids(tag_public_ids)]
+    check_one_per_exclusive_category(wanted)
+    entity = get_entity(kind, entity_public_id, for_update=True)
+    check_version(entity, expected_version)
+    model = tagging_model(kind)
+    current = {
+        row.tag.public_id: row.tag
+        for row in model.objects.filter(entity=entity).select_related("tag__category")
+    }
+    wanted_ids = {t.public_id for t in wanted}
+    to_add = [t for t in wanted if t.public_id not in current]
+    to_remove = [t for pid, t in current.items() if pid not in wanted_ids]
+    for tag in to_add:
+        _check_can_apply(fresh, kind, tag)
+    for tag in to_remove:
+        _check_can_remove(fresh, tag)
+    if not to_add and not to_remove:
+        return False
+    touch(entity, fresh)
+    for tag in to_remove:
+        model.objects.filter(entity=entity, tag=tag).delete()
+        _audit_tag(kind, entity, Action.UNTAGGED, fresh, tag)
+    for tag in to_add:
+        attach_tag(fresh, kind, entity, tag)
+    return True
 
 
 def tags_for(entity_type: object, entity) -> list[Tag]:
