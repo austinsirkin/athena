@@ -74,4 +74,10 @@ jobs:
         run: |
           kubectl --context kind-athena -n athena get all,networkpolicy,pvc -o wide || true
           kubectl --context kind-athena -n athena describe pods || true
-          kubectl --context kind-athena -n athena logs -l app.kubernetes.io/part-of=athena --all-containers --tail=200 || true
+          kubectl --context kind-athena -n athena logs -l app.kubernetes.io/name=athena-app --all-containers --tail=100 --prefix || true
+          kubectl --context kind-athena -n athena logs statefulset/athena-db --tail=100 || true
+          echo "--- host -> 127.0.0.1:443"; curl -v --max-time 5 -k https://127.0.0.1/healthz || true
+          echo "--- node -> nodeport"; docker exec athena-control-plane curl -sv --max-time 5 -k https://127.0.0.1:30443/healthz || true
+          pod_ip="$(kubectl --context kind-athena -n athena get pod -l app.kubernetes.io/name=athena-app -o jsonpath='{.items[0].status.podIP}')"
+          echo "--- node -> pod ${pod_ip}"; docker exec athena-control-plane curl -sv --max-time 5 -k -H 'Host: localhost' "https://${pod_ip}:8000/healthz" || true
+          kubectl --context kind-athena -n athena get endpointslices -o wide || true
