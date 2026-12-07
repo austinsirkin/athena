@@ -51,11 +51,17 @@ def certs(tmp_path_factory):
 def tls_volume(src, uid: int, mapping: dict[str, str]) -> str:
     """Docker volume holding ``mapping`` (dest -> src file), owned by uid."""
     volume = f"athena-tls-{uuid.uuid4().hex[:8]}"
+    docker("volume", "create", volume)
+    fill_volume(volume, src, uid, mapping)
+    return volume
+
+
+def fill_volume(volume: str, src, uid: int, mapping: dict[str, str]) -> None:
+    """(Re)write files into an existing volume, as a Secret update would."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
         for dest, name in mapping.items():
             tar.add(src / name, arcname=dest)
-    docker("volume", "create", volume)
     subprocess.run(
         [
             "docker",
@@ -76,7 +82,6 @@ def tls_volume(src, uid: int, mapping: dict[str, str]) -> str:
         check=True,
         capture_output=True,
     )
-    return volume
 
 
 @pytest.fixture(scope="module")
@@ -580,3 +585,134 @@ def test_backup_fails_cleanly_when_database_rejects_it(database, backup_volumes,
     assert result.returncode != 0
     assert "password authentication failed" in result.stderr
     assert list_backups(backups_dir) == []  # no partial or empty file left behind
+
+
+# --- Certificate renewal without restart (athena-entrypoint.sh watcher) -------
+
+
+def reissue(certs, tmp_path):
+    """New leaf certificates from the same CA, as cert-manager would issue."""
+    from conftest import REPO_ROOT
+
+    out = tmp_path / uuid.uuid4().hex[:6]
+    out.mkdir()
+    for name in ("ca.crt", "ca.key"):
+        (out / name).write_bytes((certs / name).read_bytes())
+    subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts" / "gen-certs.sh"), str(out)],
+        check=True,
+        capture_output=True,
+    )
+    return out
+
+
+def served_serial(name: str) -> str:
+    result = docker(
+        "exec",
+        name,
+        "sh",
+        "-c",
+        "openssl s_client -starttls postgres -connect 127.0.0.1:5432 </dev/null 2>/dev/null"
+        " | openssl x509 -noout -serial",
+        check=False,
+    )
+    return result.stdout.strip().removeprefix("serial=")
+
+
+def wait_for(predicate, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+@pytest.fixture
+def renewing_db(certs):
+    volume = tls_volume(certs, 999, {"tls.crt": "db.crt", "tls.key": "db.key", "ca.crt": "ca.crt"})
+    name = f"athena-db-renew-{uuid.uuid4().hex[:8]}"
+    docker(
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "-v",
+        f"{volume}:/etc/athena/tls:ro",
+        "-e",
+        f"POSTGRES_PASSWORD={SUPER_PW}",
+        "-e",
+        f"ATHENA_APP_DB_PASSWORD={APP_PW}",
+        "-e",
+        "ATHENA_TLS_RELOAD_INTERVAL=1",
+        IMAGE,
+    )
+    try:
+        assert wait_for(lambda: served_serial(name), timeout=90), docker("logs", name).stderr
+        yield name, volume
+    finally:
+        docker("rm", "-f", name, check=False)
+        docker("volume", "rm", "-f", volume, check=False)
+
+
+def started_at(name):
+    return docker("inspect", "-f", "{{.State.StartedAt}} {{.RestartCount}}", name).stdout
+
+
+def test_renewed_certificate_is_served_without_restart(renewing_db, certs, tmp_path):
+    name, volume = renewing_db
+    before, started = served_serial(name), started_at(name)
+    renewed = reissue(certs, tmp_path)
+    expected = (
+        subprocess.run(
+            ["openssl", "x509", "-noout", "-serial", "-in", str(renewed / "db.crt")],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        .stdout.strip()
+        .removeprefix("serial=")
+    )
+    assert expected != before
+    fill_volume(
+        volume, renewed, 999, {"tls.crt": "db.crt", "tls.key": "db.key", "ca.crt": "ca.crt"}
+    )
+    assert wait_for(lambda: served_serial(name) == expected), docker("logs", name).stderr
+    logs = docker("logs", name).stderr
+    assert "reload requested" in logs
+    assert "SSL configuration was not reloaded" not in logs
+    assert started_at(name) == started  # same process, never restarted
+
+
+def test_invalid_renewal_keeps_serving_previous_certificate(renewing_db, certs, tmp_path):
+    name, volume = renewing_db
+    before = served_serial(name)
+    a, b = reissue(certs, tmp_path), reissue(certs, tmp_path)
+    # Certificate from one issuance with the private key of another.
+    (a / "mismatched.key").write_bytes((b / "db.key").read_bytes())
+    fill_volume(
+        volume, a, 999, {"tls.crt": "db.crt", "tls.key": "mismatched.key", "ca.crt": "ca.crt"}
+    )
+    assert wait_for(lambda: "SSL configuration was not reloaded" in docker("logs", name).stderr), (
+        docker("logs", name).stderr
+    )
+    assert served_serial(name) == before
+    assert docker("exec", name, "pg_isready", "-h", "127.0.0.1", check=False).returncode == 0
+
+
+def test_invalid_reload_interval_is_refused(certs):
+    volume = tls_volume(certs, 999, {"tls.crt": "db.crt", "tls.key": "db.key", "ca.crt": "ca.crt"})
+    try:
+        logs = run_init_expecting_failure(
+            {
+                "POSTGRES_PASSWORD": SUPER_PW,
+                "ATHENA_APP_DB_PASSWORD": APP_PW,
+                "ATHENA_TLS_RELOAD_INTERVAL": "soon",
+            },
+            volume,
+        )
+        assert "must be a positive integer" in logs
+    finally:
+        docker("volume", "rm", "-f", volume, check=False)
