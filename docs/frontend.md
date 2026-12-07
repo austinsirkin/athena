@@ -201,5 +201,7 @@ same code paths the browser does.
 - Paging beyond the API's list limits (50 cases per search).
 - Browser end-to-end tests in CI (Playwright) against the running cluster.
 - Client-side cropping before icon upload (the server already re-encodes).
+- History lines for a changed project or assignee show the record's id rather
+  than its name (the API's diff stores ids).
 - One-click review-step changes on the case page (the API's
   `POST cases/{id}/tags` is ready for it).

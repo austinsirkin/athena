@@ -1,9 +1,19 @@
-import { Outlet } from "react-router";
+import { useEffect } from "react";
+import { Outlet, useLocation } from "react-router";
 
 import { LeftNav } from "./LeftNav";
 import { TopNav } from "./TopNav";
 
+/** New page, new scroll position: start at the top, as a full page load would. */
+function useScrollToTopOnNavigate() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+  }, [pathname]);
+}
+
 export function AppShell() {
+  useScrollToTopOnNavigate();
   return (
     <div className="shell">
       <a href="#main" className="skip-link">
