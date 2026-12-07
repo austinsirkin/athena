@@ -20,10 +20,13 @@ import { useAsync, useDebouncedValue } from "../lib/hooks";
 
 function RoleRadios({
   user,
+  shown,
   disabled,
   onChange,
 }: {
   user: User;
+  /** The role to show checked: the pending choice while saving, else the saved role. */
+  shown: Role;
   disabled: boolean;
   onChange(role: Role): void;
 }) {
@@ -32,7 +35,7 @@ function RoleRadios({
       <legend className="visually-hidden">Role for {user.name}</legend>
       {ROLES.map((role) => (
         <label key={role} className="role-radios__option">
-          <input type="radio" name={`role-${user.id}`} value={role} checked={user.role === role} onChange={() => onChange(role)} />
+          <input type="radio" name={`role-${user.id}`} value={role} checked={shown === role} onChange={() => onChange(role)} />
           {ROLE_LABELS[role]}
         </label>
       ))}
@@ -51,12 +54,12 @@ export function PermissionsPage() {
     () => (debounced || roleFilter ? api.searchUsers({ q: debounced || undefined, role: roleFilter || undefined }) : api.recentUsers()),
     [api, debounced, roleFilter],
   );
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ id: string; role: Role } | null>(null);
   const [message, setMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
   const changeRole = async (user: User, role: Role) => {
     if (pending || user.role === role) return;
-    setPending(user.id);
+    setPending({ id: user.id, role });
     setMessage(null);
     try {
       // Double-check the actor is still an Admin before changing anyone.
@@ -113,7 +116,12 @@ export function PermissionsPage() {
                     <Link to={`/users/${u.id}`}>{u.name}</Link>
                     <span className="muted mono">{u.id}</span>
                   </div>
-                  <RoleRadios user={u} disabled={pending !== null} onChange={(role) => void changeRole(u, role)} />
+                  <RoleRadios
+                    user={u}
+                    shown={pending?.id === u.id ? pending.role : u.role}
+                    disabled={pending !== null}
+                    onChange={(role) => void changeRole(u, role)}
+                  />
                 </li>
               ))}
             </ul>
