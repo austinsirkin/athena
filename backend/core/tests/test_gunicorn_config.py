@@ -1,8 +1,10 @@
 """gunicorn.conf.py must refuse to serve without TLS."""
 
+import os
 import runpy
 import ssl
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -45,12 +47,72 @@ def test_refuses_missing_files(monkeypatch, tmp_path):
         )
 
 
+def _config(tls_files):
+    return SimpleNamespace(certfile=tls_files[0], keyfile=tls_files[1])
+
+
 def test_tls_configured(monkeypatch, tls_files):
     conf = load(monkeypatch, GUNICORN_CERTFILE=tls_files[0], GUNICORN_KEYFILE=tls_files[1])
     assert (conf["certfile"], conf["keyfile"]) == tls_files
     context = mock.Mock()
-    result = conf["ssl_context"](None, lambda: context)
+    result = conf["ssl_context"](_config(tls_files), lambda: context)
+    assert result is context
     assert result.minimum_version == ssl.TLSVersion.TLSv1_2
+
+
+def test_context_is_reused_while_files_are_unchanged(monkeypatch, tls_files):
+    conf = load(monkeypatch, GUNICORN_CERTFILE=tls_files[0], GUNICORN_KEYFILE=tls_files[1])
+    factory = mock.Mock(side_effect=lambda: mock.Mock())
+    first = conf["ssl_context"](_config(tls_files), factory)
+    second = conf["ssl_context"](_config(tls_files), factory)
+    assert first is second
+    assert factory.call_count == 1
+
+
+def _renew(path):
+    # Kubernetes replaces Secret files atomically: new inode, new content.
+    tmp = Path(path).with_suffix(".new")
+    tmp.write_text("renewed certificate content")
+    os.replace(tmp, path)
+
+
+def test_renewed_certificate_is_loaded_without_restart(monkeypatch, tls_files):
+    conf = load(monkeypatch, GUNICORN_CERTFILE=tls_files[0], GUNICORN_KEYFILE=tls_files[1])
+    factory = mock.Mock(side_effect=lambda: mock.Mock())
+    first = conf["ssl_context"](_config(tls_files), factory)
+    _renew(tls_files[0])
+    second = conf["ssl_context"](_config(tls_files), factory)
+    assert second is not first
+    assert factory.call_count == 2
+
+
+def test_bad_renewal_keeps_serving_previous_certificate(monkeypatch, tls_files):
+    conf = load(monkeypatch, GUNICORN_CERTFILE=tls_files[0], GUNICORN_KEYFILE=tls_files[1])
+    good = mock.Mock()
+    first = conf["ssl_context"](_config(tls_files), lambda: good)
+    _renew(tls_files[1])
+
+    def broken():
+        raise ssl.SSLError("key does not match certificate")
+
+    assert conf["ssl_context"](_config(tls_files), broken) is first
+
+
+def test_unloadable_certificate_at_startup_raises(monkeypatch, tls_files):
+    conf = load(monkeypatch, GUNICORN_CERTFILE=tls_files[0], GUNICORN_KEYFILE=tls_files[1])
+
+    def broken():
+        raise ssl.SSLError("bad certificate")
+
+    with pytest.raises(ssl.SSLError):
+        conf["ssl_context"](_config(tls_files), broken)
+
+
+def test_missing_file_at_startup_raises(monkeypatch, tls_files):
+    conf = load(monkeypatch, GUNICORN_CERTFILE=tls_files[0], GUNICORN_KEYFILE=tls_files[1])
+    os.remove(tls_files[0])
+    with pytest.raises(OSError):
+        conf["ssl_context"](_config(tls_files), mock.Mock())
 
 
 @pytest.mark.parametrize(

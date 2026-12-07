@@ -32,6 +32,13 @@ def local_manifests(tmp_path_factory) -> list[dict]:
             check=True,
             capture_output=True,
         )
+    # Manifest tests need only a well-formed public key; real keys come from
+    # scripts/gen-backup-key.sh (exercised by test_backup.py with Docker).
+    backup_dir = secrets_dir / "backup"
+    backup_dir.mkdir()
+    (backup_dir / "recipients.txt").write_text(
+        "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p\n"
+    )
     return kustomize(work / "overlays" / "local")
 
 

@@ -16,8 +16,8 @@ data:
   # Mutual TLS to the database, server identity verified.
   POSTGRES_SSLMODE: verify-full
   POSTGRES_SSLROOTCERT: /etc/athena/db-tls/ca.crt
-  POSTGRES_SSLCERT: /etc/athena/db-tls/db-client.crt
-  POSTGRES_SSLKEY: /etc/athena/db-tls/db-client.key
+  POSTGRES_SSLCERT: /etc/athena/db-tls/tls.crt
+  POSTGRES_SSLKEY: /etc/athena/db-tls/tls.key
   POSTGRES_CONN_MAX_AGE: "60"
   # HTTPS only; Gunicorn refuses to start without these.
   GUNICORN_CERTFILE: /etc/athena/https/tls.crt

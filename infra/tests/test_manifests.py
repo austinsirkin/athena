@@ -6,7 +6,7 @@ import pytest
 import yaml
 from conftest import REPO_ROOT
 
-WORKLOAD_KINDS = {"Deployment", "StatefulSet", "Job"}
+WORKLOAD_KINDS = {"Deployment", "StatefulSet", "Job", "CronJob"}
 
 
 def by_kind(docs, kind):
@@ -19,10 +19,16 @@ def one(docs, kind, name):
     return matches[0]
 
 
+def pod_template(doc):
+    if doc["kind"] == "CronJob":
+        return doc["spec"]["jobTemplate"]["spec"]["template"]
+    return doc["spec"]["template"]
+
+
 def pod_specs(docs):
     for doc in docs:
         if doc["kind"] in WORKLOAD_KINDS:
-            yield doc, doc["spec"]["template"]["spec"]
+            yield doc, pod_template(doc)["spec"]
 
 
 def containers(docs):
@@ -85,7 +91,7 @@ def test_images_are_pinned(local_manifests):
 
 def test_long_running_containers_have_probes(local_manifests):
     for doc, c in containers(local_manifests):
-        if doc["kind"] == "Job":
+        if doc["kind"] in ("Job", "CronJob"):
             continue
         for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
             assert probe in c, f"{doc['metadata']['name']} lacks {probe}"
@@ -153,9 +159,9 @@ def test_db_client_label_only_on_app_and_migrations(local_manifests):
     clients = {
         doc["metadata"]["name"]
         for doc, _ in pod_specs(local_manifests)
-        if doc["spec"]["template"]["metadata"]["labels"].get("athena.io/db-client") == "true"
+        if pod_template(doc)["metadata"]["labels"].get("athena.io/db-client") == "true"
     }
-    assert clients == {"athena-app", "athena-migrate"}
+    assert clients == {"athena-app", "athena-migrate", "athena-backup"}
 
 
 def test_app_accepts_only_https_port(local_manifests):
@@ -205,15 +211,55 @@ def test_database_connection_requires_verified_mutual_tls(local_manifests):
             mounts = {m["mountPath"] for m in c["volumeMounts"]}
             for key in ("POSTGRES_SSLROOTCERT", "POSTGRES_SSLCERT", "POSTGRES_SSLKEY"):
                 assert data[key].rsplit("/", 1)[0] in mounts, (doc["metadata"]["name"], key)
+    # cert-manager Secret keys
+    assert data["POSTGRES_SSLCERT"].endswith("/tls.crt")
+    assert data["POSTGRES_SSLKEY"].endswith("/tls.key")
 
 
-def test_tls_secrets_hold_the_expected_files(local_manifests):
-    secrets = {
-        s["metadata"]["name"].rsplit("-", 1)[0]: s for s in by_kind(local_manifests, "Secret")
+def certificates(docs):
+    return {d["spec"]["secretName"]: d for d in by_kind(docs, "Certificate")}
+
+
+def test_certificates_are_issued_and_renewed_by_cert_manager(local_manifests):
+    certs = certificates(local_manifests)
+    assert set(certs) == {
+        "athena-db-tls",
+        "athena-app-https",
+        "athena-app-db-tls",
+        "athena-backup-db-tls",
     }
-    assert set(secrets["athena-db-tls"]["data"]) == {"tls.crt", "tls.key", "ca.crt"}
-    assert set(secrets["athena-app-db-tls"]["data"]) == {"ca.crt", "db-client.crt", "db-client.key"}
-    assert secrets["athena-app-https"]["type"] == "kubernetes.io/tls"
+    for cert in certs.values():
+        spec = cert["spec"]
+        assert spec["issuerRef"] == {"kind": "Issuer", "name": "athena-ca"}
+        assert spec["duration"] == "2160h" and spec["renewBefore"] == "720h"
+        assert spec["privateKey"]["rotationPolicy"] == "Always"
+        assert spec["privateKey"]["algorithm"] == "ECDSA"
+    issuer = one(local_manifests, "Issuer", "athena-ca")
+    assert issuer["spec"]["ca"]["secretName"] == "athena-ca"
+    assert one(local_manifests, "Secret", "athena-ca")["type"] == "kubernetes.io/tls"
+
+
+def test_certificate_identities_match_their_use(local_manifests):
+    certs = certificates(local_manifests)
+    # Client certificates: the CN is the PostgreSQL role (clientcert=verify-full).
+    assert certs["athena-app-db-tls"]["spec"]["commonName"] == "athena_app"
+    assert certs["athena-backup-db-tls"]["spec"]["commonName"] == "athena_backup"
+    for name in ("athena-app-db-tls", "athena-backup-db-tls"):
+        assert "client auth" in certs[name]["spec"]["usages"]
+    db = certs["athena-db-tls"]["spec"]
+    assert "server auth" in db["usages"]
+    assert "athena-db" in db["dnsNames"]
+    app = certs["athena-app-https"]["spec"]
+    assert "127.0.0.1" in app["ipAddresses"]
+    assert "server auth" in app["usages"]
+
+
+def test_database_reloads_renewed_certificates(local_manifests):
+    (c,) = one(local_manifests, "StatefulSet", "athena-db")["spec"]["template"]["spec"][
+        "containers"
+    ]
+    env = {e["name"]: e.get("value") for e in c["env"]}
+    assert int(env["ATHENA_TLS_RELOAD_INTERVAL"]) <= 60
 
 
 def test_secret_volumes_are_not_world_readable(local_manifests):
@@ -238,6 +284,8 @@ def test_app_has_encryption_keys_in_secret(local_manifests):
 
 def test_every_secret_and_configmap_reference_resolves(local_manifests):
     secrets = {s["metadata"]["name"]: s for s in by_kind(local_manifests, "Secret")}
+    for name in certificates(local_manifests):  # created by cert-manager
+        secrets[name] = {"data": {"tls.crt": "", "tls.key": "", "ca.crt": ""}}
     configmaps = {c["metadata"]["name"] for c in by_kind(local_manifests, "ConfigMap")}
     for _doc, c in containers(local_manifests):
         for source in c.get("envFrom", []):
@@ -357,3 +405,36 @@ def test_optional_components_are_valid_yaml(path):
 
     for file in (K8S_DIR / path).glob("*.yaml"):
         assert list(yaml.safe_load_all(file.read_text()))
+
+
+# --- Backups ----------------------------------------------------------------------
+
+
+def test_backup_runs_as_read_only_role_over_mutual_tls(local_manifests):
+    cron = one(local_manifests, "CronJob", "athena-backup")
+    assert cron["spec"]["concurrencyPolicy"] == "Forbid"
+    (c,) = pod_template(cron)["spec"]["containers"]
+    env = {e["name"]: e.get("value") for e in c["env"]}
+    assert env["PGUSER"] == "athena_backup"
+    assert env["PGSSLMODE"] == "verify-full"
+    assert env["PGSSLCERT"] == "/etc/athena/db-tls/tls.crt"
+    assert c["command"] == ["/usr/local/bin/athena-backup.sh"]
+
+
+def test_cluster_holds_only_the_public_backup_key(local_manifests):
+    names = {d["metadata"]["name"].rsplit("-", 1)[0]: d for d in local_manifests}
+    recipients = names["athena-backup-recipients"]
+    assert recipients["kind"] == "ConfigMap"
+    assert recipients["data"]["recipients.txt"].startswith("age1")
+    for doc in local_manifests:
+        text = yaml.safe_dump(doc)
+        assert "AGE-SECRET-KEY" not in text, doc["metadata"]["name"]
+
+
+def test_backup_volume_is_mounted_read_write_only_by_backup_job(local_manifests):
+    writers = set()
+    for doc, spec in pod_specs(local_manifests):
+        for volume in spec.get("volumes", []):
+            if volume.get("persistentVolumeClaim", {}).get("claimName") == "athena-backups":
+                writers.add(doc["metadata"]["name"])
+    assert writers == {"athena-backup"}

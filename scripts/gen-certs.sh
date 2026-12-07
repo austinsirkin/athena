@@ -4,11 +4,14 @@
 #   ca.crt / ca.key            local CA (trust ca.crt in your browser/OS)
 #   db.crt / db.key            PostgreSQL server (athena-db)
 #   db-client.crt / .key       app's client certificate for the DB (CN=athena_app)
+#   db-backup.crt / .key       backup job's client certificate (CN=athena_backup)
 #   app.crt / app.key          HTTPS for the app (127.0.0.1, localhost, athena-app)
 #
 #   scripts/gen-certs.sh [output_dir] [namespace]
 #
 # Existing files are kept. Keys are ECDSA P-256; everything is mode 600.
+# CA_ONLY=1 creates just the CA: in the cluster, cert-manager issues and
+# renews the other certificates from it.
 set -Eeuo pipefail
 umask 077
 
@@ -56,9 +59,14 @@ main() {
   chmod 700 "$out_dir"
   local svc="cluster.local"
   make_ca
+  if [ "${CA_ONLY:-0}" = "1" ]; then
+    chmod 600 "$out_dir"/*
+    return 0
+  fi
   make_leaf db athena-db serverAuth \
     "DNS:athena-db,DNS:athena-db.${namespace},DNS:athena-db.${namespace}.svc,DNS:athena-db.${namespace}.svc.${svc},DNS:*.athena-db-headless.${namespace}.svc.${svc},DNS:localhost,IP:127.0.0.1"
   make_leaf db-client athena_app clientAuth
+  make_leaf db-backup athena_backup clientAuth
   make_leaf app athena-app serverAuth \
     "DNS:localhost,IP:127.0.0.1,DNS:athena-app,DNS:athena-app.${namespace}.svc,DNS:athena-app.${namespace}.svc.${svc}"
   chmod 600 "$out_dir"/*

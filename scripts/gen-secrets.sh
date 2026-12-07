@@ -48,6 +48,7 @@ main() {
 
   ensure_key "$db" POSTGRES_PASSWORD "$(random_secret 32)"
   ensure_key "$db" ATHENA_APP_DB_PASSWORD "$(random_secret 32)"
+  ensure_key "$db" ATHENA_BACKUP_DB_PASSWORD "$(random_secret 32)"
   local app_db_password
   app_db_password="$(get_key "$db" ATHENA_APP_DB_PASSWORD)"
 
