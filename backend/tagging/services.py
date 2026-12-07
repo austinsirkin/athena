@@ -1,0 +1,336 @@
+"""Tag categories, tags, and applying tags to cases, users and projects.
+
+Who may do what:
+* Admins create and edit categories, edit or retire any tag, and may tag
+  anything.
+* Creators may create plain labels (no category, or an unrestricted
+  category) and apply unrestricted tags to cases.
+* Readers can only read tags.
+
+Applying a tag from an exclusive category replaces the entity's current tag
+in that category (a workflow step change); both halves are audited.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from django.db import IntegrityError, transaction
+from django.db.models import Count
+
+from accounts.models import Role, User
+from accounts.permissions import require_role
+from audit.models import Action
+from audit.services import record_event
+from core.entities import EntityType
+from core.exceptions import Conflict, NotFound, PermissionDenied, ValidationFailed
+from core.ids import is_valid_public_id
+from core.registry import get_entity, parse_entity_type, tagging_model, touch
+from core.text import clean_text, normalize_search_query
+
+from .models import COLOR_VALIDATOR, DEFAULT_COLOR, Tag, TagCategory
+
+NAME_MAX_LENGTH = 60
+DESCRIPTION_MAX_LENGTH = 2000
+# Minimum role needed to apply/remove tags on each kind of record.
+TAGGING_ROLE = {
+    EntityType.CASE: Role.CREATOR,
+    EntityType.USER: Role.ADMIN,
+    EntityType.PROJECT: Role.ADMIN,
+}
+CATEGORY_FLAGS = (
+    "is_exclusive",
+    "is_restricted",
+    "applies_to_cases",
+    "applies_to_users",
+    "applies_to_projects",
+)
+
+
+# --- validation helpers -------------------------------------------------------
+
+
+def clean_name(raw: object) -> str:
+    return clean_text(raw, field="name", max_length=NAME_MAX_LENGTH, required=True)
+
+
+def clean_description(raw: object) -> str:
+    return clean_text(raw, field="description", max_length=DESCRIPTION_MAX_LENGTH, multiline=True)
+
+
+def clean_color(raw: object) -> str:
+    if raw is None:
+        return DEFAULT_COLOR
+    if not isinstance(raw, str) or not COLOR_VALIDATOR.regex.fullmatch(raw):
+        raise ValidationFailed.for_field("color", "Use a hex colour like #0B7A75.")
+    return raw.upper()
+
+
+def clean_position(raw: object) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 0 <= raw <= 1_000_000:
+        raise ValidationFailed.for_field("position", "Must be a whole number from 0.")
+    return raw
+
+
+def clean_flag(name: str, raw: object) -> bool:
+    if not isinstance(raw, bool):
+        raise ValidationFailed.for_field(name, "Must be true or false.")
+    return raw
+
+
+def get_category(public_id: object, *, for_update: bool = False) -> TagCategory:
+    if not is_valid_public_id(public_id, "tag_category"):
+        raise NotFound("No such tag category.")
+    queryset = TagCategory.objects.select_for_update() if for_update else TagCategory.objects
+    try:
+        return queryset.get(public_id=public_id)
+    except TagCategory.DoesNotExist:
+        raise NotFound("No such tag category.") from None
+
+
+def get_tag(public_id: object, *, for_update: bool = False) -> Tag:
+    if not is_valid_public_id(public_id, "tag"):
+        raise NotFound("No such tag.")
+    queryset = Tag.objects.select_for_update(of=("self",)) if for_update else Tag.objects
+    try:
+        return queryset.select_related("category").get(public_id=public_id)
+    except Tag.DoesNotExist:
+        raise NotFound("No such tag.") from None
+
+
+def _save_unique(obj, message: str) -> None:
+    try:
+        with transaction.atomic():
+            obj.save()
+    except IntegrityError:
+        raise Conflict(message, code="duplicate") from None
+
+
+# --- categories ----------------------------------------------------------------
+
+
+@transaction.atomic
+def create_category(
+    actor: User, *, name: object, description: object = "", **options
+) -> TagCategory:
+    admin = require_role(actor, Role.ADMIN)
+    category = TagCategory(
+        name=clean_name(name), description=clean_description(description), created_by=admin
+    )
+    for key, raw in options.items():
+        if key == "position":
+            category.position = clean_position(raw)
+        elif key in CATEGORY_FLAGS:
+            setattr(category, key, clean_flag(key, raw))
+        else:
+            raise ValidationFailed.for_field(key, "Unknown field.")
+    _save_unique(category, "A tag category with this name already exists.")
+    return category
+
+
+def exclusive_violations(category: TagCategory) -> bool:
+    """True if any record holds two or more tags of ``category``."""
+    for entity_type in EntityType:
+        model = tagging_model(entity_type)
+        crowded = (
+            model.objects.filter(tag__category=category)
+            .values("entity")
+            .annotate(n=Count("id"))
+            .filter(n__gt=1)
+        )
+        if crowded.exists():
+            return True
+    return False
+
+
+def sync_exclusive_column(category: TagCategory) -> None:
+    value = category.pk if category.is_exclusive else None
+    for entity_type in EntityType:
+        tagging_model(entity_type).objects.filter(tag__category=category).update(
+            exclusive_category=value
+        )
+
+
+@transaction.atomic
+def update_category(actor: User, public_id: str, changes: Mapping[str, object]) -> TagCategory:
+    require_role(actor, Role.ADMIN)
+    category = get_category(public_id, for_update=True)
+    was_exclusive = category.is_exclusive
+    for key, raw in changes.items():
+        if key == "name":
+            category.name = clean_name(raw)
+        elif key == "description":
+            category.description = clean_description(raw)
+        elif key == "position":
+            category.position = clean_position(raw)
+        elif key in CATEGORY_FLAGS:
+            setattr(category, key, clean_flag(key, raw))
+        else:
+            raise ValidationFailed.for_field(key, "Unknown or read-only field.")
+    if category.is_exclusive and not was_exclusive and exclusive_violations(category):
+        raise Conflict(
+            "Some records carry more than one tag from this category; "
+            "remove the extras before making it exclusive.",
+            code="exclusive_violation",
+        )
+    _save_unique(category, "A tag category with this name already exists.")
+    if category.is_exclusive != was_exclusive:
+        sync_exclusive_column(category)
+    return category
+
+
+def list_categories() -> list[TagCategory]:
+    return list(TagCategory.objects.all())
+
+
+# --- tags ----------------------------------------------------------------------------
+
+
+@transaction.atomic
+def create_tag(
+    actor: User,
+    *,
+    name: object,
+    category_public_id: str | None = None,
+    color: object = None,
+    description: object = "",
+    position: object = 0,
+) -> Tag:
+    fresh = require_role(actor, Role.CREATOR)
+    category = get_category(category_public_id) if category_public_id else None
+    if category is not None and category.is_restricted and fresh.role != Role.ADMIN:
+        raise PermissionDenied("Only Admins can add tags to this category.")
+    tag = Tag(
+        name=clean_name(name),
+        category=category,
+        color=clean_color(color),
+        description=clean_description(description),
+        position=clean_position(position),
+        created_by=fresh,
+    )
+    _save_unique(tag, "A tag with this name already exists here.")
+    return tag
+
+
+@transaction.atomic
+def update_tag(actor: User, public_id: str, changes: Mapping[str, object]) -> Tag:
+    """Admins rename, recolour, reorder or retire (``is_active``) a tag.
+    Moving a tag between categories is not allowed: create a new tag."""
+    require_role(actor, Role.ADMIN)
+    tag = get_tag(public_id, for_update=True)
+    for key, raw in changes.items():
+        if key == "name":
+            tag.name = clean_name(raw)
+        elif key == "description":
+            tag.description = clean_description(raw)
+        elif key == "color":
+            tag.color = clean_color(raw)
+        elif key == "position":
+            tag.position = clean_position(raw)
+        elif key == "is_active":
+            tag.is_active = clean_flag(key, raw)
+        else:
+            raise ValidationFailed.for_field(key, "Unknown or read-only field.")
+    _save_unique(tag, "A tag with this name already exists here.")
+    return tag
+
+
+def search_tags(
+    query: object = "", *, entity_type: str | None = None, limit: int = 20
+) -> list[Tag]:
+    """Active tags whose name contains ``query`` (prefix matches first)."""
+    limit = max(1, min(int(limit), 100))
+    q = normalize_search_query(query, max_length=60)
+    queryset = Tag.objects.filter(is_active=True).select_related("category")
+    if entity_type is not None:
+        field = f"applies_to_{parse_entity_type(entity_type).value}s"
+        queryset = queryset.filter(category__isnull=True) | queryset.filter(
+            **{f"category__{field}": True}
+        )
+    if q:
+        queryset = queryset.filter(name__icontains=q)
+    tags = list(queryset[:200])
+    tags.sort(key=lambda t: (not t.name.lower().startswith(q.lower()), t.name.lower()))
+    return tags[:limit]
+
+
+# --- applying tags ---------------------------------------------------------------------
+
+
+def _check_can_apply(actor: User, entity_type: EntityType, tag: Tag) -> User:
+    fresh = require_role(actor, TAGGING_ROLE[entity_type])
+    if not tag.is_active:
+        raise ValidationFailed.for_field("tag", "This tag has been retired.")
+    category = tag.category
+    if category is not None:
+        if not category.applies_to(entity_type):
+            raise ValidationFailed.for_field("tag", f"This tag cannot be used on a {entity_type}.")
+        if category.is_restricted and fresh.role != Role.ADMIN:
+            raise PermissionDenied("Only Admins can apply tags from this category.")
+    return fresh
+
+
+def _audit_tag(entity_type, entity, action, actor, tag) -> None:
+    record_event(
+        entity_type=entity_type,
+        entity_public_id=entity.public_id,
+        action=action,
+        actor=actor,
+        entity_version=getattr(entity, "version", None),
+        changes={"tag": tag.public_id, "name": tag.name},
+    )
+
+
+def attach_tag(actor: User, entity_type: EntityType, entity, tag: Tag) -> bool:
+    """Apply ``tag`` to a locked ``entity`` (no touch/permission checks).
+    Returns False if it was already applied. Used inside other services."""
+    model = tagging_model(entity_type)
+    if model.objects.filter(entity=entity, tag=tag).exists():
+        return False
+    exclusive = tag.category if tag.category_id and tag.category.is_exclusive else None
+    if exclusive is not None:
+        for old in model.objects.filter(entity=entity, exclusive_category=exclusive).select_related(
+            "tag"
+        ):
+            old.delete()
+            _audit_tag(entity_type, entity, Action.UNTAGGED, actor, old.tag)
+    model.objects.create(entity=entity, tag=tag, exclusive_category=exclusive, tagged_by=actor)
+    _audit_tag(entity_type, entity, Action.TAGGED, actor, tag)
+    return True
+
+
+@transaction.atomic
+def apply_tag(actor: User, entity_type: object, entity_public_id: str, tag_public_id: str) -> bool:
+    kind = parse_entity_type(entity_type)
+    tag = get_tag(tag_public_id)
+    fresh = _check_can_apply(actor, kind, tag)
+    entity = get_entity(kind, entity_public_id, for_update=True)
+    if tagging_model(kind).objects.filter(entity=entity, tag=tag).exists():
+        return False
+    touch(entity, fresh)  # bump first so audit rows carry the new version
+    return attach_tag(fresh, kind, entity, tag)
+
+
+@transaction.atomic
+def remove_tag(actor: User, entity_type: object, entity_public_id: str, tag_public_id: str) -> bool:
+    kind = parse_entity_type(entity_type)
+    tag = get_tag(tag_public_id)
+    fresh = require_role(actor, TAGGING_ROLE[kind])
+    if tag.category_id and tag.category.is_restricted and fresh.role != Role.ADMIN:
+        raise PermissionDenied("Only Admins can remove tags from this category.")
+    entity = get_entity(kind, entity_public_id, for_update=True)
+    deleted, _ = tagging_model(kind).objects.filter(entity=entity, tag=tag).delete()
+    if deleted:
+        touch(entity, fresh)
+        _audit_tag(kind, entity, Action.UNTAGGED, fresh, tag)
+    return bool(deleted)
+
+
+def tags_for(entity_type: object, entity) -> list[Tag]:
+    model = tagging_model(parse_entity_type(entity_type))
+    return [
+        row.tag
+        for row in model.objects.filter(entity=entity)
+        .select_related("tag__category")
+        .order_by("tag__category__position", "tag__position", "tag__name")
+    ]
