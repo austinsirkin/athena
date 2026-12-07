@@ -1,0 +1,13 @@
+# Local single-node cluster for Athena.
+# The app's NodePort (30080) is published on the host at 127.0.0.1:80 only.
+# kindnet (kind's default CNI, v0.24+) enforces NetworkPolicy.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: athena
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 80
+        listenAddress: "127.0.0.1"
+        protocol: TCP

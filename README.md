@@ -1,1 +1,295 @@
-# athena
+# Athena
+
+Athena is a case management web application: Django 5.2 + Django REST Framework
+on PostgreSQL, with a React + TypeScript front end, packaged as two containers
+and run on Kubernetes.
+
+This README covers the platform layer: the containers, the Kubernetes stack,
+and how to build, run and test them. The data model, API and UI build on top of
+it (see [Extending the platform](#extending-the-platform)).
+
+## Contents
+
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Prerequisites](#prerequisites)
+- [Quick start](#quick-start)
+- [Everyday commands](#everyday-commands)
+- [Configuration](#configuration)
+- [Security](#security)
+- [Scalability and resilience](#scalability-and-resilience)
+- [Testing](#testing)
+- [Extending the platform](#extending-the-platform)
+- [Assumptions and trade-offs](#assumptions-and-trade-offs)
+- [Not yet done](#not-yet-done)
+
+## Architecture
+
+```
+            host: http://127.0.0.1  (loopback only)
+                        │
+          kind node port 30080 ─► Service athena-app-nodeport (local overlay)
+                        │
+  future: Gateway / Ingress / load balancer ─► Service athena-app (ClusterIP :80)
+                        │
+       ┌────────────────┴────────────────┐
+       │ Deployment athena-app (2..10)   │  image athena_app
+       │ Gunicorn ─ Django + DRF         │  React build served by WhiteNoise
+       │ /healthz  /readyz  /api/  /...  │
+       └────────────────┬────────────────┘
+                        │ TCP 5432, allowed only for pods labelled
+                        │ athena.io/db-client=true (NetworkPolicy)
+       ┌────────────────┴────────────────┐
+       │ StatefulSet athena-db (1)       │  image athena_db
+       │ PostgreSQL 18, PVC 5Gi          │  Service athena-db (ClusterIP only)
+       └─────────────────────────────────┘
+       Job athena-migrate runs `manage.py migrate` on each deploy.
+```
+
+| Image        | Base                                   | Contents                                                                 |
+|--------------|----------------------------------------|--------------------------------------------------------------------------|
+| `athena_app` | `python:3.14-slim-trixie` (Debian 13)  | Python 3.14, Django 5.2.17, DRF, psycopg 3, Gunicorn, WhiteNoise, built React app |
+| `athena_db`  | `postgres:18.7-trixie` (Debian 13)     | PostgreSQL 18 with `pg_trgm`, `btree_gin`, `citext`, `pg_stat_statements`, hardened config |
+
+Base images are pinned by digest. Python dependencies are installed from a
+hash-locked requirements file, and npm dependencies from `package-lock.json`.
+
+Docker image names use underscores (`athena_app`, `athena_db`) as requested.
+Kubernetes object names cannot contain underscores, so the cluster objects are
+named `athena-app` and `athena-db`.
+
+## Repository layout
+
+```
+backend/                 Django project
+  athena/settings/       base (env-driven, secure defaults), production, development, test
+  athena/config/         small pure helpers: env parsing, database config
+  core/                  platform app: health checks, SPA shell, wait_for_db command
+  requirements/          hash-locked exports of uv.lock (prod, dev)
+  gunicorn.conf.py
+frontend/                React + TypeScript (Vite, Vitest)
+docker/app/Dockerfile    athena_app: node build → python deps → runtime (+ test target)
+docker/db/               athena_db: Dockerfile, postgresql.conf, pg_hba.conf, initdb script
+infra/k8s/base/          namespace, network policies, db, app, migrate job (kustomize)
+infra/k8s/overlays/local local cluster: image tags, generated secrets, NodePort
+infra/k8s/components/    optional Gateway API exposure
+infra/kind/cluster.yaml  kind cluster publishing the app on 127.0.0.1:80
+infra/tests/             manifest invariants and athena_db behaviour tests
+scripts/                 secrets generation, backend test runner, smoke test
+Makefile                 entry point for everything
+```
+
+## Prerequisites
+
+- Docker (with BuildKit, the default in current Docker)
+- [kind](https://kind.sigs.k8s.io/) 0.24 or newer, and `kubectl`
+- [uv](https://docs.astral.sh/uv/) for linting and the infrastructure tests
+- Node.js 24 for running front-end tests outside Docker
+- `make`, `openssl`, `curl`
+
+Nothing calls a cloud service. Everything runs on your machine.
+
+## Quick start
+
+```bash
+make up      # create the kind cluster, build both images, load them, deploy
+make smoke   # check http://127.0.0.1 and the database isolation
+```
+
+`make up` generates random secrets the first time (see
+[Configuration](#configuration)), runs the migration Job, and waits until the
+app is ready. Open <http://127.0.0.1/>.
+
+Port 80 on 127.0.0.1 must be free. To use another port, change `hostPort` in
+`infra/kind/cluster.yaml` before creating the cluster.
+
+## Everyday commands
+
+Run `make help` for the full list.
+
+| Command | What it does |
+|---|---|
+| `make up` | Cluster + images + deploy |
+| `make start` / `make stop` | Start or stop the database and app together (data is kept) |
+| `make start-db` / `make stop-db` | Start or stop only the database |
+| `make start-app` / `make stop-app` | Start or stop only the app |
+| `make deploy` | Re-apply manifests and run migrations (after `make build load`) |
+| `make migrate` | Run migrations again |
+| `make status` | Pods, services, policies, volumes |
+| `make logs-app` / `make logs-db` | Follow logs |
+| `make psql` | psql inside the database pod (local socket, not over the network) |
+| `make test` | Every test suite |
+| `make cluster-down` | Delete the cluster **and its data** |
+
+Stopping scales a workload to zero, so the database volume, secrets and
+configuration all survive and `make start` brings back the same state.
+
+If your network intercepts TLS (a corporate proxy), pass its CA bundle to image
+builds with `EXTRA_CA=/path/to/ca.pem`. It is mounted as a BuildKit secret and
+never stored in an image layer.
+
+## Configuration
+
+### Secrets
+
+`scripts/gen-secrets.sh` (run by `make deploy` and `make secrets`) writes two
+files under `infra/k8s/overlays/local/.secrets/`, mode 600, ignored by git:
+
+| File | Keys | Used by |
+|---|---|---|
+| `db.env` | `POSTGRES_PASSWORD` (superuser), `ATHENA_APP_DB_PASSWORD` | `athena-db` |
+| `app.env` | `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD` (same value as `ATHENA_APP_DB_PASSWORD`) | `athena-app`, `athena-migrate` |
+
+Existing files are never overwritten, because the database keeps the password
+it was initialised with. Kustomize turns them into Secrets with hash-suffixed
+names, so a changed secret rolls the pods that use it. Nothing secret is
+committed, and the base manifests contain no Secret objects.
+
+### App environment variables
+
+Non-secret values live in the `athena-app-config` ConfigMap
+(`infra/k8s/base/app/configmap.yaml`).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `DJANGO_SECRET_KEY` | required | from `app.env` |
+| `DJANGO_SETTINGS_MODULE` | `athena.settings.production` | refuses `DJANGO_DEBUG=true` |
+| `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | comma-separated |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | `http://127.0.0.1,http://localhost` | |
+| `DJANGO_LOG_LEVEL` | `info` | |
+| `DJANGO_SECURE_SSL_REDIRECT`, `DJANGO_SECURE_COOKIES`, `DJANGO_HSTS_SECONDS`, `DJANGO_TRUST_X_FORWARDED_PROTO` | off / 0 | turn on once TLS terminates in front of the app |
+| `POSTGRES_HOST` | required (`athena-db`) | the ClusterIP Service |
+| `POSTGRES_PORT` | `5432` | |
+| `POSTGRES_DB` | required (`athena_db`) | |
+| `POSTGRES_USER` | required (`athena_app`) | |
+| `POSTGRES_PASSWORD` | required | from `app.env` |
+| `POSTGRES_SSLMODE` | `prefer` | `require`/`verify-full` once the DB has a certificate |
+| `POSTGRES_CONN_MAX_AGE` | `60` | seconds; persistent connections |
+| `POSTGRES_CONNECT_TIMEOUT` | `5` | seconds |
+| `POSTGRES_STATEMENT_TIMEOUT_MS` | `30000` | server-side query timeout |
+| `GUNICORN_WORKERS` / `GUNICORN_THREADS` | `3` / `4` | per pod |
+
+A missing or malformed value stops the process at start-up with a message
+naming the variable, instead of failing on the first request.
+
+### Database
+
+The `athena_db` image creates, on first start with an empty volume:
+
+- role `athena_app`: login, not superuser, no CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS
+- database `athena_db`, owned by `athena_app`, UTF-8, data checksums on
+- extensions `pg_trgm`, `btree_gin`, `citext` (also in `template1`) and `pg_stat_statements`
+
+It refuses to initialise if `ATHENA_APP_DB_PASSWORD` is missing or shorter
+than 16 characters.
+
+## Security
+
+- **Database not reachable from outside.** `athena-db` is a ClusterIP Service
+  with no NodePort, LoadBalancer or Ingress. Nothing but the app port is
+  published on the host, and only on 127.0.0.1.
+- **Zero-trust networking.** A default-deny NetworkPolicy covers every pod in
+  the namespace. The database accepts TCP 5432 only from pods labelled
+  `athena.io/db-client=true` (the app and the migration Job) and makes no
+  outbound connections. The app may call out only to the database and DNS.
+- **Database authentication.** `pg_hba.conf` allows the `postgres` superuser
+  only over the local Unix socket (peer auth). Over the network only
+  `athena_app` may log in, with SCRAM-SHA-256, to its own database.
+  Everything else is rejected.
+- **Locked-down pods.** The namespace enforces the Pod Security "restricted"
+  profile. Containers run as non-root fixed UIDs (app 10001, db 999), with a
+  read-only root filesystem, all capabilities dropped, no privilege escalation,
+  the RuntimeDefault seccomp profile, and no service account token.
+- **Supply chain.** Base images pinned by digest, Python wheels verified by
+  hash, npm installs from the lockfile, Dependabot configured for every
+  ecosystem.
+- **Django defaults.** `DEBUG` off and enforced in production settings,
+  strict `ALLOWED_HOSTS`, `X-Frame-Options: DENY`, `nosniff`, same-origin
+  referrer and opener policies, HttpOnly/SameSite session cookies, 12-character
+  minimum passwords, DRF requires authentication by default and throttles
+  anonymous and user requests. Health endpoints never reveal error details.
+
+## Scalability and resilience
+
+- **Stateless app tier.** Sessions are stored in PostgreSQL, so any app pod can
+  serve any request. A HorizontalPodAutoscaler scales 2 to 10 pods on CPU
+  (install metrics-server with `make metrics-server` for it to act). The
+  Deployment leaves the replica count to the HPA, so re-deploying never
+  shrinks a scaled-out app.
+- **Ready for a load balancer.** The `athena-app` ClusterIP Service is the
+  stable target for an Ingress controller, a Gateway API implementation
+  (`infra/k8s/components/gateway`) or a cloud load balancer. Readiness gates
+  traffic: `/readyz` passes only when the database answers and every migration
+  shipped with the running code is applied. Rolling updates use
+  `maxUnavailable: 0`, a `preStop` delay lets load balancers drain a pod
+  before it stops, and a PodDisruptionBudget keeps at least one pod during
+  node maintenance.
+- **Liveness is independent of the database.** `/healthz` checks only the
+  process, so a database outage marks pods unready instead of restarting them.
+- **Database durability.** StatefulSet with a persistent volume that is kept
+  even if the StatefulSet is deleted; `fsync`, full-page writes and data
+  checksums on; fast, clean shutdown on stop; `wal_level=replica` so streaming
+  replicas can be added later. Server-side statement, lock and idle-transaction
+  timeouts stop runaway queries.
+
+## Testing
+
+| Suite | Command | What it covers |
+|---|---|---|
+| Backend | `make test-backend` | Runs pytest inside the `athena_app` test image against a real `athena_db` container: env parsing (every failure path), database config, health and migration checks (success, DB down, unexpected errors, pending migrations), probe endpoints, SPA fallback, security headers, `wait_for_db` retries, settings refusing unsafe configuration |
+| Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
+| Infrastructure | `make test-infra` | Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses bad passwords, superuser network login is rejected, the app role is unprivileged and cannot reach other databases |
+| End to end | `make up && make smoke` | Against a running cluster: the app answers on 127.0.0.1, `/readyz` reports the database and migrations OK, a labelled pod reaches the database, an unlabelled pod is blocked, only 127.0.0.1:80 is published |
+| Lint | `make lint` | Ruff |
+
+CI (`.github/workflows/ci.yml`) runs all of these on every pull request,
+including the end-to-end suite on a kind cluster, then stops and restarts the
+app and database individually and runs the smoke test again.
+
+## Extending the platform
+
+- **Models and migrations** go in new Django apps under `backend/` (add them
+  to `INSTALLED_APPS`). The migration Job applies them on deploy, and new
+  app pods stay out of rotation until it finishes.
+- **Search.** `pg_trgm`, `btree_gin` and `citext` are installed in every
+  database, including the test database. They are trusted extensions, so
+  migrations can also declare them (`TrigramExtension()`, `CITextExtension()`,
+  `BtreeGinExtension()`) without superuser rights.
+- **API routes** go under `/api/` (`core/api_urls.py` is the mount point).
+  Everything outside `/api/`, `/admin/`, `/static/` and `/media/` serves the
+  React app, so client-side routes work on reload.
+- **Front end** builds with Vite to `/static/`. In development, `npm run dev`
+  proxies `/api` to a Django dev server on 127.0.0.1:8000.
+- **User images** (such as profile pictures): pods share no filesystem, so
+  store them in PostgreSQL or in S3-compatible object storage, not on local
+  disk.
+- **Database access** from any new workload requires the pod label
+  `athena.io/db-client: "true"` and an egress NetworkPolicy to `athena-db`.
+
+## Assumptions and trade-offs
+
+- **kind for the local cluster.** It runs Kubernetes in Docker with no extra
+  hypervisor, and its default network plugin enforces NetworkPolicy. The
+  manifests are plain Kubernetes and also apply to minikube, k3s or a managed
+  cluster with a different overlay.
+- **NodePort for local exposure.** The ingress-nginx project has been retired,
+  so the local overlay uses a NodePort mapped to 127.0.0.1 and the Gateway API
+  is offered as the forward path for real load balancing.
+- **One PostgreSQL primary.** Running replicated PostgreSQL by hand is error
+  prone. For high availability, move to an operator such as CloudNativePG,
+  which keeps the same Service name and credentials model.
+- **Plain TCP inside the cluster.** Traffic between app and database stays on
+  the cluster network and is restricted by NetworkPolicy. TLS is the next step
+  (see below).
+- **Django 5.2.17** is pinned as the specification requires. Later 5.2.x patch
+  releases exist and should be adopted when allowed.
+
+## Not yet done
+
+- TLS between the app and the database (`ssl = on` with a mounted certificate,
+  then `POSTGRES_SSLMODE=verify-full`), and TLS at the edge.
+- Automated database backups (for example `pg_dump` on a CronJob, or WAL
+  archiving through an operator).
+- Image signing and vulnerability scanning in CI.
+- A production overlay that pulls images from a registry and reads secrets
+  from an external secret manager.

@@ -1,0 +1,17 @@
+# Stable in-cluster entry point; Ingress/Gateway/load balancers target this.
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-app
+  labels:
+    app.kubernetes.io/name: athena-app
+    app.kubernetes.io/component: web
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: athena-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

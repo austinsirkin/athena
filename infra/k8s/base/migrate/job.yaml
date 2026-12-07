@@ -1,0 +1,60 @@
+# Applies Django migrations. Delete-and-recreate on each deploy
+# (`make deploy` does this) because a Job's pod template is immutable.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: athena-migrate
+  labels:
+    app.kubernetes.io/name: athena-migrate
+    app.kubernetes.io/component: migration
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: athena-migrate
+        app.kubernetes.io/component: migration
+        athena.io/db-client: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: athena_app
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - python manage.py wait_for_db --attempts 60 --delay 1 && python manage.py migrate --noinput
+          envFrom:
+            - configMapRef:
+                name: athena-app-config
+            - secretRef:
+                name: athena-app-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

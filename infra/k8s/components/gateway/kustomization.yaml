@@ -1,0 +1,8 @@
+# Optional: expose Athena through the Kubernetes Gateway API, the successor
+# to Ingress. Requires the Gateway API CRDs and a controller (e.g. Envoy
+# Gateway, Istio, Cilium, NGINX Gateway Fabric). Enable from an overlay:
+#   components: ["../../components/gateway"]
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - gateway.yaml

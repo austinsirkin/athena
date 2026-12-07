@@ -1,0 +1,1 @@
+"""Athena Django project package."""

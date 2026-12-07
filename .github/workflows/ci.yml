@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: make lint
+      - name: Shell scripts parse
+        run: bash -n scripts/*.sh docker/db/initdb/*.sh
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test-backend
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: make test-frontend
+      - run: cd frontend && npm run build
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: make test-infra
+
+  e2e:
+    name: e2e (kind)
+    needs: [backend, infra]
+    runs-on: ubuntu-latest
+    env:
+      KIND_VERSION: v0.33.0
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          sudo install -m 0755 kind /usr/local/bin/kind
+      - name: Cluster, images, deploy
+        run: make up
+      - name: Smoke test (127.0.0.1, NetworkPolicy isolation)
+        run: make smoke
+      - name: Stop and start app and database individually
+        run: |
+          make stop-app
+          make stop-db
+          make start
+          make smoke
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl --context kind-athena -n athena get all,networkpolicy,pvc -o wide || true
+          kubectl --context kind-athena -n athena describe pods || true
+          kubectl --context kind-athena -n athena logs -l app.kubernetes.io/part-of=athena --all-containers --tail=200 || true

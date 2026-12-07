@@ -1,0 +1,132 @@
+# Athena: build, test and run the platform locally on kind.
+# `make help` lists targets.
+
+SHELL := /usr/bin/env bash
+.SHELLFLAGS := -Eeuo pipefail -c
+.DEFAULT_GOAL := help
+
+VERSION        ?= 0.1.0
+APP_IMAGE      ?= athena_app:$(VERSION)
+DB_IMAGE       ?= athena_db:$(VERSION)
+CLUSTER        ?= athena
+NAMESPACE      ?= athena
+OVERLAY        ?= infra/k8s/overlays/local
+KIND_CONFIG    ?= infra/kind/cluster.yaml
+KIND_IMAGE     ?=                 # optional, e.g. kindest/node:v1.34.3
+APP_REPLICAS   ?= 2
+# Optional PEM bundle for networks that intercept TLS (corporate proxies).
+EXTRA_CA       ?=
+
+KUBECTL := kubectl --context kind-$(CLUSTER) -n $(NAMESPACE)
+comma := ,
+BUILD_SECRET := $(if $(EXTRA_CA),--secret id=extra_ca$(comma)src=$(EXTRA_CA),)
+
+.PHONY: help
+help: ## Show this help
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
+	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+
+# --- Images ------------------------------------------------------------------
+.PHONY: build build-app build-db build-test
+build: build-app build-db ## Build both images
+
+build-app: ## Build the athena_app image
+	docker build $(BUILD_SECRET) --build-arg ATHENA_VERSION=$(VERSION) \
+	  -f docker/app/Dockerfile -t $(APP_IMAGE) .
+
+build-db: ## Build the athena_db image
+	docker build -t $(DB_IMAGE) docker/db
+
+build-test: ## Build test images (athena_app:test, athena_db:test)
+	docker build $(BUILD_SECRET) --target test -f docker/app/Dockerfile -t athena_app:test .
+	docker build -t athena_db:test docker/db
+
+# --- Tests -------------------------------------------------------------------
+.PHONY: test test-backend test-frontend test-infra lint
+test: test-backend test-frontend test-infra ## Run every test suite
+
+test-backend: build-test ## Backend tests in a container against a real athena_db
+	scripts/test-backend.sh
+
+test-frontend: ## Frontend type-check and unit tests
+	cd frontend && npm ci --no-audit --no-fund && npm run typecheck && npm test
+
+test-infra: build-test ## Manifest invariants + athena_db image behaviour
+	cd backend && uv run --frozen pytest -c ../infra/pytest.ini ../infra/tests
+
+lint: ## Ruff lint and format check
+	cd backend && uv run --frozen ruff check . ../infra && uv run --frozen ruff format --check . ../infra
+
+# --- Local cluster -------------------------------------------------------------
+.PHONY: cluster-up cluster-down secrets load deploy migrate up down
+cluster-up: ## Create the kind cluster (app published on 127.0.0.1:80)
+	@kind get clusters | grep -qx '$(CLUSTER)' || \
+	  kind create cluster --name $(CLUSTER) --config $(KIND_CONFIG) \
+	    $(if $(strip $(KIND_IMAGE)),--image $(strip $(KIND_IMAGE)),) --wait 180s
+
+cluster-down: ## Delete the kind cluster and ALL its data
+	kind delete cluster --name $(CLUSTER)
+
+secrets: ## Generate local secrets once (kept if they already exist)
+	scripts/gen-secrets.sh $(OVERLAY)/.secrets
+
+load: ## Copy the images into the kind node
+	kind load docker-image --name $(CLUSTER) $(APP_IMAGE) $(DB_IMAGE)
+
+deploy: secrets ## Apply manifests, run migrations, wait for rollout
+	$(KUBECTL) delete job athena-migrate --ignore-not-found
+	kubectl --context kind-$(CLUSTER) apply -k $(OVERLAY)
+	$(KUBECTL) rollout status statefulset/athena-db --timeout=300s
+	$(KUBECTL) wait --for=condition=complete job/athena-migrate --timeout=600s
+	$(KUBECTL) rollout status deployment/athena-app --timeout=300s
+	@echo "Athena is up at http://127.0.0.1/"
+
+migrate: ## Re-run database migrations
+	$(KUBECTL) delete job athena-migrate --ignore-not-found
+	kubectl --context kind-$(CLUSTER) apply -k $(OVERLAY)
+	$(KUBECTL) wait --for=condition=complete job/athena-migrate --timeout=600s
+
+up: cluster-up build load deploy ## Everything: cluster, images, deploy
+
+down: stop ## Stop app and database (data is kept)
+
+# --- Start/stop together or individually (state is preserved) -----------------
+.PHONY: start stop start-app stop-app start-db stop-db
+start: start-db start-app ## Start database, then app
+stop: stop-app stop-db ## Stop app, then database
+
+start-db: ## Start the database
+	$(KUBECTL) scale statefulset/athena-db --replicas=1
+	$(KUBECTL) rollout status statefulset/athena-db --timeout=300s
+
+stop-db: ## Stop the database (volume kept)
+	$(KUBECTL) scale statefulset/athena-db --replicas=0
+
+start-app: ## Start the app (HPA resumes scaling)
+	$(KUBECTL) scale deployment/athena-app --replicas=$(APP_REPLICAS)
+	$(KUBECTL) rollout status deployment/athena-app --timeout=300s
+
+stop-app: ## Stop the app (the HPA is paused while at 0 replicas)
+	$(KUBECTL) scale deployment/athena-app --replicas=0
+
+# --- Operations -------------------------------------------------------------------
+.PHONY: status logs-app logs-db psql smoke metrics-server
+status: ## Show pods, services and policies
+	$(KUBECTL) get pods,svc,statefulset,deployment,hpa,pdb,networkpolicy,pvc -o wide
+
+logs-app: ## Tail app logs
+	$(KUBECTL) logs -f -l app.kubernetes.io/name=athena-app --max-log-requests=10
+
+logs-db: ## Tail database logs
+	$(KUBECTL) logs -f statefulset/athena-db
+
+psql: ## Open psql inside the database pod (local socket only)
+	$(KUBECTL) exec -it statefulset/athena-db -- psql -U postgres -d athena_db
+
+smoke: ## Check the app answers on 127.0.0.1 and the DB is isolated
+	scripts/smoke-test.sh $(CLUSTER) $(NAMESPACE)
+
+metrics-server: ## Install metrics-server so the HPA can act (kind needs --kubelet-insecure-tls)
+	kubectl --context kind-$(CLUSTER) apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+	kubectl --context kind-$(CLUSTER) -n kube-system patch deployment metrics-server --type=json \
+	  -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'

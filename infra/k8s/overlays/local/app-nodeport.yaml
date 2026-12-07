@@ -1,0 +1,21 @@
+# Local-only exposure. In shared environments use the gateway component (or
+# an Ingress / cloud load balancer) in front of the ClusterIP Service instead.
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-app-nodeport
+  namespace: athena
+  labels:
+    app.kubernetes.io/name: athena-app
+    app.kubernetes.io/component: web
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: athena-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30080
+      protocol: TCP

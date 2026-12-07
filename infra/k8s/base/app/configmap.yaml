@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: athena-app-config
+  labels:
+    app.kubernetes.io/name: athena-app
+data:
+  DJANGO_SETTINGS_MODULE: athena.settings.production
+  DJANGO_ALLOWED_HOSTS: "127.0.0.1,localhost"
+  DJANGO_CSRF_TRUSTED_ORIGINS: "http://127.0.0.1,http://localhost"
+  DJANGO_LOG_LEVEL: info
+  POSTGRES_HOST: athena-db
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: athena_db
+  POSTGRES_USER: athena_app
+  POSTGRES_SSLMODE: prefer
+  POSTGRES_CONN_MAX_AGE: "60"
+  GUNICORN_WORKERS: "3"
+  GUNICORN_THREADS: "4"
