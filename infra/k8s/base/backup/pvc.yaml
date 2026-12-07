@@ -1,0 +1,15 @@
+# Holds age-encrypted backups only. Copy them off the node regularly
+# (`make backup-fetch`); they are safe to store anywhere because only the
+# off-cluster private key can decrypt them.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: athena-backups
+  labels:
+    app.kubernetes.io/name: athena-backup
+    app.kubernetes.io/component: backup
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi

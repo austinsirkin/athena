@@ -37,11 +37,11 @@ build-app: ## Build the athena_app image
 	  -f docker/app/Dockerfile -t $(APP_IMAGE) .
 
 build-db: ## Build the athena_db image
-	docker build -t $(DB_IMAGE) docker/db
+	docker build $(BUILD_SECRET) -t $(DB_IMAGE) docker/db
 
 build-test: ## Build test images (athena_app:test, athena_db:test)
 	docker build $(BUILD_SECRET) --target test -f docker/app/Dockerfile -t athena_app:test .
-	docker build -t athena_db:test docker/db
+	docker build $(BUILD_SECRET) -t athena_db:test docker/db
 
 # --- Tests -------------------------------------------------------------------
 .PHONY: test test-backend test-frontend test-infra lint
@@ -82,7 +82,8 @@ cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypte
 cluster-down: ## Delete the kind cluster and ALL its data
 	kind delete cluster --name $(CLUSTER)
 
-secrets: ## Generate local secrets and TLS certificates once (existing ones are kept)
+secrets: ## Generate local secrets, TLS certificates and the backup key once (kept if present)
+	AGE_IMAGE=$(DB_IMAGE) scripts/gen-backup-key.sh $(OVERLAY)/.secrets/backup
 	scripts/gen-secrets.sh $(OVERLAY)/.secrets
 	scripts/gen-certs.sh $(TLS_DIR) $(NAMESPACE)
 
@@ -124,6 +125,25 @@ start-app: ## Start the app (HPA resumes scaling)
 
 stop-app: ## Stop the app (the HPA is paused while at 0 replicas)
 	$(KUBECTL) scale deployment/athena-app --replicas=0
+
+# --- Backups (age-encrypted; the private key stays on this machine) ------------
+.PHONY: backup backups backup-fetch restore
+BACKUP_ENV := CLUSTER=$(CLUSTER) NAMESPACE=$(NAMESPACE) DB_IMAGE=$(DB_IMAGE)
+
+backup: ## Run an encrypted backup now and wait for it
+	job=athena-backup-manual-$$(date +%s); \
+	$(KUBECTL) create job $$job --from=cronjob/athena-backup >/dev/null; \
+	$(KUBECTL) wait --for=condition=complete job/$$job --timeout=900s; \
+	$(KUBECTL) logs job/$$job
+
+backups: ## List encrypted backups in the cluster
+	$(BACKUP_ENV) scripts/backups.sh list
+
+backup-fetch: ## Copy encrypted backups to ./backups (safe: they stay encrypted)
+	$(BACKUP_ENV) scripts/backups.sh fetch backups
+
+restore: ## Restore: make restore BACKUP=<file|latest> CONFIRM=yes (replaces DB contents)
+	CONFIRM=$(CONFIRM) $(BACKUP_ENV) scripts/restore-backup.sh $(or $(BACKUP),latest) $(OVERLAY)/.secrets/backup/identity.txt
 
 # --- Operations -------------------------------------------------------------------
 .PHONY: status logs-app logs-db psql smoke metrics-server

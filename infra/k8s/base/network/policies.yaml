@@ -44,8 +44,8 @@ spec:
     - ports:
         - { protocol: TCP, port: 8000 }
 ---
-# The database accepts connections only from approved clients (app pods and
-# the migration Job) in this namespace, and makes no outbound connections.
+# The database accepts connections only from approved clients (app pods,
+# the migration Job and backups) in this namespace, and makes no outbound connections.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -66,7 +66,7 @@ spec:
 ---
 # The athena.io/db-client=true label is the single grant for database access:
 # it opens egress from the pod (here) and ingress to the database (above).
-# Carried by the app pods and the migration Job.
+# Carried by the app pods, the migration Job and the backup CronJob.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

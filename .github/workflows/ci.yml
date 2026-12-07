@@ -69,9 +69,27 @@ jobs:
           make stop-db
           make start
           make smoke
+      - name: Encrypted backup and restore round trip
+        run: |
+          db=(kubectl --context kind-athena -n athena exec statefulset/athena-db -- psql -U postgres -d athena_db -v ON_ERROR_STOP=1 -tAc)
+          "${db[@]}" "SET ROLE athena_app; CREATE TABLE backup_probe (note text); INSERT INTO backup_probe VALUES ('ci-marker')"
+          make backup
+          make backups
+          "${db[@]}" "SET ROLE athena_app; DROP TABLE backup_probe"
+          make restore BACKUP=latest CONFIRM=yes
+          test "$("${db[@]}" "SELECT note FROM backup_probe")" = "ci-marker"
+          make backup-fetch
+          if grep -l "ci-marker" backups/*.dump.age; then echo "plaintext found in backup"; exit 1; fi
+          make smoke
       - name: Diagnostics
         if: failure()
         run: |
           kubectl --context kind-athena -n athena get all,networkpolicy,pvc -o wide || true
           kubectl --context kind-athena -n athena describe pods || true
-          kubectl --context kind-athena -n athena logs -l app.kubernetes.io/part-of=athena --all-containers --tail=200 || true
+          kubectl --context kind-athena -n athena logs -l app.kubernetes.io/name=athena-app --all-containers --tail=100 --prefix || true
+          kubectl --context kind-athena -n athena logs statefulset/athena-db --tail=100 || true
+          echo "--- host -> 127.0.0.1:443"; curl -v --max-time 5 -k https://127.0.0.1/healthz || true
+          echo "--- node -> nodeport"; docker exec athena-control-plane curl -sv --max-time 5 -k https://127.0.0.1:30443/healthz || true
+          pod_ip="$(kubectl --context kind-athena -n athena get pod -l app.kubernetes.io/name=athena-app -o jsonpath='{.items[0].status.podIP}')"
+          echo "--- node -> pod ${pod_ip}"; docker exec athena-control-plane curl -sv --max-time 5 -k -H 'Host: localhost' "https://${pod_ip}:8000/healthz" || true
+          kubectl --context kind-athena -n athena get endpointslices -o wide || true

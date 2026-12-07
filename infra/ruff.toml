@@ -2,4 +2,4 @@ extend = "../backend/pyproject.toml"
 
 [lint.per-file-ignores]
 # Tests shell out to kubectl/docker/git with fixed argument lists.
-"tests/*" = ["S603", "S607", "S105", "S106"]
+"tests/*" = ["S603", "S607", "S105", "S106", "S108", "S608"]

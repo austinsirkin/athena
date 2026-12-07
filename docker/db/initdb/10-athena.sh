@@ -9,6 +9,13 @@ if [ "${#ATHENA_APP_DB_PASSWORD}" -lt 16 ]; then
   exit 1
 fi
 
+# Optional read-only role for encrypted backups (athena-backup.sh).
+backup_password="${ATHENA_BACKUP_DB_PASSWORD:-}"
+if [ -n "$backup_password" ] && [ "${#backup_password}" -lt 16 ]; then
+  echo "ATHENA_BACKUP_DB_PASSWORD must be at least 16 characters" >&2
+  exit 1
+fi
+
 # Only CI/local test databases need CREATEDB (pytest creates test_athena_db).
 # Django's test runner also connects to the "postgres" maintenance database.
 createdb_flag="NOCREATEDB"
@@ -54,3 +61,18 @@ CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 SQL
 
 echo "athena: role athena_app and database athena_db created"
+
+if [ -n "$backup_password" ]; then
+  psql -v ON_ERROR_STOP=1 --no-psqlrc --username "$POSTGRES_USER" --dbname postgres \
+    --set=backup_password="$backup_password" <<'SQL'
+-- Read-only: can dump every table, cannot change anything.
+SELECT format(
+  'CREATE ROLE athena_backup LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 2',
+  :'backup_password')
+\gexec
+GRANT pg_read_all_data TO athena_backup;
+GRANT CONNECT ON DATABASE athena_db TO athena_backup;
+ALTER ROLE athena_backup SET default_transaction_read_only = on;
+SQL
+  echo "athena: read-only role athena_backup created"
+fi
