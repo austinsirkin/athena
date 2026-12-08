@@ -28,3 +28,6 @@ desktop.ini
 
 # Fetched backups (encrypted, but large and not source)
 /backups/
+
+# kind diagnostics from a failed cluster create
+/.kind-logs/

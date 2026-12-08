@@ -883,7 +883,19 @@ step_docker() {
     record docker failed "Docker $version is too old: $DOCKER_MIN or newer is needed for BuildKit secrets"
     return 1
   fi
+  if [[ "$(docker info --format '{{.CgroupVersion}}' 2>/dev/null)" == "1" ]]; then
+    record docker failed "Docker $version uses cgroup v1, which current Kubernetes (and so kind) refuses to run on. $(cgroup_v1_hint)"
+    return 1
+  fi
   record docker ok "Docker ${version:-$out}"
+}
+
+cgroup_v1_hint() {
+  if [[ "$WSL" -eq 2 ]]; then
+    echo "On WSL2: add '[wsl2]' and 'kernelCommandLine = cgroup_no_v1=all' to %UserProfile%\\.wslconfig in Windows, add '[boot]' and 'systemd=true' to /etc/wsl.conf, run 'wsl --shutdown' in PowerShell and reopen Ubuntu (or use Docker Desktop, which uses cgroup v2)"
+  else
+    echo "Boot with the kernel option systemd.unified_cgroup_hierarchy=1 to switch to cgroup v2"
+  fi
 }
 
 # --- Project dependencies --------------------------------------------------------
