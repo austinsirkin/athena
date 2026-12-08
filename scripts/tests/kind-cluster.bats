@@ -40,11 +40,37 @@ healthy_docker() {
     *MemTotal*) echo "$MEM" ;;
     *ServerVersion*) echo 29.1.2 ;;
     "inspect "*) exit "${NODE_MISSING:-0}" ;;
-    *"crictl ps -a --name"*) echo "c0ffee" ;;
-    *"crictl ps -a"*) echo "CONTAINER  NAME            STATE"; echo "c0ffee     kube-apiserver  Exited" ;;
-    *"crictl logs"*) echo "E1208 failed to read encryption provider config: open /etc/kubernetes/encryption/encryption-config.yaml: no such file" ;;
-    *journalctl*) echo "kubelet: Started kubelet" ;;
+    *"--name kube-apiserver"*) [ -n "$API_LOG$API_STATE" ] && echo api ;;
+    *"--name etcd"*) [ -n "$ETCD_LOG$ETCD_STATE" ] && echo etcd ;;
+    *"crictl inspect"*api) echo "$API_STATE" ;;
+    *"crictl inspect"*etcd) echo "$ETCD_STATE" ;;
+    *"crictl logs"*api) printf "%b\n" "$API_LOG" ;;
+    *"crictl logs"*etcd) printf "%b\n" "$ETCD_LOG" ;;
+    *journalctl*) printf "%b\n" "${KUBELET_LOG:-I1208 kubelet started}" ;;
   esac'
+  export API_LOG="" ETCD_LOG="" API_STATE="" ETCD_STATE="" KUBELET_LOG=""
+}
+
+failing_kind() {
+  make_stub kind 'echo "$*" >>"'"$TMP"'/kind-calls"
+    case "$1" in
+      create)
+        echo "Creating cluster \"athena\" ..."
+        echo " ✓ Preparing nodes"
+        echo "I1208 04:54:14.138303     228 round_trippers.go:632] \"Response\" verb=\"POST\""
+        echo "error: error execution phase wait-control-plane: could not bootstrap the admin user"
+        echo "k8s.io/kubernetes/cmd/kubeadm/app/cmd/phases/workflow.(*Runner).Run.func1"
+        echo "        k8s.io/kubernetes/cmd/kubeadm/app/cmd/phases/workflow/runner.go:262"
+        exit 1 ;;
+      export) mkdir -p "$3" ;;
+    esac'
+}
+
+# diagnose() with the given component logs; prints its explanation.
+diagnosis() {
+  failing_kind
+  run create "$TMP/cluster.yaml"
+  [ "$status" -eq 1 ]
 }
 
 @test "a healthy machine passes the preflight" {
@@ -106,18 +132,72 @@ healthy_docker() {
   [[ "$output" == *"2048 MiB"* ]]
 }
 
-@test "a failed create shows the API server's own error, saves logs and cleans up" {
-  make_stub kind 'echo "$*" >>"'"$TMP"'/kind-calls"; case "$1" in create) exit 1 ;; export) mkdir -p "$3" ;; esac'
-  run create "$TMP/cluster.yaml" --wait 180s
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"failed to read encryption provider config"* ]]
-  [[ "$output" == *"Full logs saved in $TMP/logs"* && "$output" == *"half-created cluster was removed"* ]]
-  grep -q -- "create cluster --name athena --config $TMP/cluster.yaml --retain --wait 180s" "$TMP/kind-calls"
+@test "a failed create hides kubeadm's stack trace, saves everything and cleans up" {
+  API_STATE="CONTAINER_EXITED 1" API_LOG="E1208 run.go:72] some new failure"
+  diagnosis
+  [[ "$output" == *"✓ Preparing nodes"* ]]
+  [[ "$output" != *"round_trippers"* && "$output" != *"runner.go"* && "$output" != *"error execution phase"* ]]
+  grep -q "runner.go:262" "$TMP/logs/kind-create.log"
+  [[ "$output" == *"Full logs: $TMP/logs"* && "$output" == *"half-created cluster was removed"* ]]
+  grep -q -- "create cluster --name athena --config $TMP/cluster.yaml --retain" "$TMP/kind-calls"
   grep -q "^delete cluster --name athena" "$TMP/kind-calls"
 }
 
+@test "unknown failure: shows the API server's own last error and the probe-cluster check" {
+  API_STATE="CONTAINER_EXITED 1" API_LOG="I1208 starting\nE1208 run.go:72] some new failure"
+  diagnosis
+  [[ "$output" == *"CAUSE: the API server started but stopped answering"* ]]
+  [[ "$output" == *"some new failure"* && "$output" == *"kind create cluster --name probe"* ]]
+}
+
+@test "cause: the encryption key can't be read" {
+  API_STATE="CONTAINER_EXITED 1"
+  API_LOG="E1208 run.go:72] \"command failed\" err=\"error while parsing file: error reading encryption provider configuration file \\\"/etc/kubernetes/encryption/encryption-config.yaml\\\": open /etc/kubernetes/encryption/encryption-config.yaml: no such file or directory\""
+  diagnosis
+  [[ "$output" == *"CAUSE: the API server can't read the etcd encryption key"* && "$output" == *"not under /mnt/c"* ]]
+}
+
+@test "cause: too many open files" {
+  API_STATE="CONTAINER_RUNNING 0" KUBELET_LOG="E1208 kubelet failed to create fsnotify watcher: too many open files"
+  diagnosis
+  [[ "$output" == *"ran out of inotify instances"* && "$output" == *"sysctl fs.inotify.max_user_instances=512"* ]]
+}
+
+@test "cause: the API server was killed for memory" {
+  API_STATE="CONTAINER_EXITED 137 OOMKilled" API_LOG="I1208 serving"
+  diagnosis
+  [[ "$output" == *"killed for lack of memory"* && "$output" == *"Settings > Resources > Memory"* ]]
+}
+
+@test "cause: etcd too slow" {
+  API_STATE="CONTAINER_EXITED 1" API_LOG="W1208 something"
+  ETCD_STATE="CONTAINER_RUNNING 0"
+  ETCD_LOG='{"level":"warn","msg":"apply request took too long","took":"2.3s"}'
+  diagnosis
+  [[ "$output" == *"etcd (the cluster's database) is too slow"* ]]
+}
+
+@test "cause: API server can't reach etcd" {
+  API_STATE="CONTAINER_EXITED 1"
+  API_LOG='W1208 logging.go:55] grpc: addrConn.createTransport failed to connect to {Addr: "127.0.0.1:2379"}: dial tcp 127.0.0.1:2379: connect: connection refused'
+  diagnosis
+  [[ "$output" == *"can't reach etcd"* ]]
+}
+
+@test "cause: out of disk space" {
+  API_STATE="CONTAINER_EXITED 1" ETCD_STATE="CONTAINER_EXITED 1" ETCD_LOG="panic: write /var/lib/etcd/member/wal: no space left on device"
+  diagnosis
+  [[ "$output" == *"out of disk space"* && "$output" == *"docker system prune"* ]]
+}
+
+@test "cause: the kubelet never started the API server" {
+  KUBELET_LOG="E1208 kubelet.go:1612] Failed to start ContainerManager"
+  diagnosis
+  [[ "$output" == *"the kubelet never started the API server"* && "$output" == *"Failed to start ContainerManager"* ]]
+}
+
 @test "a node that never started is reported as such" {
-  make_stub kind 'case "$1" in create) exit 1 ;; esac'
+  failing_kind
   NODE_MISSING=1 run create "$TMP/cluster.yaml"
   [ "$status" -eq 1 ]
   [[ "$output" == *"does not exist"* ]]
@@ -127,6 +207,7 @@ healthy_docker() {
   make_stub kind 'echo "$*" >>"'"$TMP"'/kind-calls"'
   run create "$TMP/cluster.yaml"
   [ "$status" -eq 0 ]
+  [ ! -e "$TMP/logs" ]
   run ! grep -q delete "$TMP/kind-calls"
 }
 
