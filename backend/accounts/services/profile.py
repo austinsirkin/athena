@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from django.db import IntegrityError, transaction
 
+from attributes.services import set_attributes
 from audit.diff import diff_fields
 from audit.models import Action
 from audit.services import record_event
@@ -14,6 +15,7 @@ from core.entities import EntityType
 from core.exceptions import Conflict, PermissionDenied, ValidationFailed
 from core.registry import get_entity
 from core.text import clean_text
+from tagging.services import set_tags
 
 from ..models import Role, User
 from ..permissions import require_role
@@ -112,9 +114,6 @@ def edit_user(
 ) -> User:
     """One save of the user edit form: profile fields, custom fields (Admin)
     and the complete tag set (Admin), all or nothing."""
-    from attributes.services import set_attributes
-    from tagging.services import set_tags
-
     if not isinstance(changes, Mapping):
         raise ValidationFailed("Nothing to update.")
     if not changes and attributes is None and tags is None:

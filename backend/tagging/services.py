@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count
+from django.db.models import Count, Max
 
 from accounts.models import Role, User
 from accounts.permissions import require_role
@@ -28,7 +28,9 @@ from core.ids import is_valid_public_id
 from core.registry import get_entity, parse_entity_type, tagging_model, touch
 from core.text import clean_text, normalize_search_query
 
+from . import rules
 from .models import COLOR_VALIDATOR, DEFAULT_COLOR, Tag, TagCategory
+from .rules import StepChange
 
 NAME_MAX_LENGTH = 60
 DESCRIPTION_MAX_LENGTH = 2000
@@ -209,8 +211,10 @@ def create_tag(
     category_public_id: str | None = None,
     color: object = None,
     description: object = "",
-    position: object = 0,
+    position: object = None,
 ) -> Tag:
+    """Without a ``position`` the tag goes after its category's last tag, so
+    steps added one by one keep the order they were added in."""
     fresh = require_role(actor, Role.CREATOR)
     category = get_category(category_public_id) if category_public_id else None
     if category is not None and category.is_restricted and fresh.role != Role.ADMIN:
@@ -220,11 +224,19 @@ def create_tag(
         category=category,
         color=clean_color(color),
         description=clean_description(description),
-        position=clean_position(position),
+        position=next_position(category) if position is None else clean_position(position),
         created_by=fresh,
     )
     _save_unique(tag, "A tag with this name already exists here.")
     return tag
+
+
+def next_position(category: TagCategory | None) -> int:
+    """One past the highest position among ``category``'s tags (0 for free tags)."""
+    if category is None:
+        return 0
+    highest = Tag.objects.filter(category=category).aggregate(top=Max("position"))["top"]
+    return 0 if highest is None else highest + 1
 
 
 @transaction.atomic
@@ -285,7 +297,7 @@ def search_tags(
 # --- applying tags ---------------------------------------------------------------------
 
 
-def _check_can_apply(actor: User, entity_type: EntityType, tag: Tag) -> User:
+def check_can_apply(actor: User, entity_type: EntityType, tag: Tag) -> User:
     fresh = require_role(actor, TAGGING_ROLE[entity_type])
     if not tag.is_active:
         raise ValidationFailed.for_field("tag", "This tag has been retired.")
@@ -309,17 +321,31 @@ def _audit_tag(entity_type, entity, action, actor, tag) -> None:
     )
 
 
-def attach_tag(actor: User, entity_type: EntityType, entity, tag: Tag) -> bool:
+def exclusive_category(tag: Tag) -> TagCategory | None:
+    return tag.category if tag.category_id and tag.category.is_exclusive else None
+
+
+def check_step_change(actor, entity_type, entity, category, old, new, field="tags") -> None:
+    rules.check(StepChange(actor, entity_type, entity, category, old, new, field))
+
+
+def attach_tag(
+    actor: User, entity_type: EntityType, entity, tag: Tag, *, field: str = "tags"
+) -> bool:
     """Apply ``tag`` to a locked ``entity`` (no touch/permission checks).
-    Returns False if it was already applied. Used inside other services."""
+    Replaces the record's other tag of the same exclusive category, after the
+    step rules allow it. Returns False if it was already applied."""
     model = tagging_model(entity_type)
     if model.objects.filter(entity=entity, tag=tag).exists():
         return False
-    exclusive = tag.category if tag.category_id and tag.category.is_exclusive else None
+    exclusive = exclusive_category(tag)
     if exclusive is not None:
-        for old in model.objects.filter(entity=entity, exclusive_category=exclusive).select_related(
-            "tag"
-        ):
+        olds = list(
+            model.objects.filter(entity=entity, exclusive_category=exclusive).select_related("tag")
+        )
+        previous = olds[0].tag if olds else None
+        check_step_change(actor, entity_type, entity, exclusive, previous, tag, field)
+        for old in olds:
             old.delete()
             _audit_tag(entity_type, entity, Action.UNTAGGED, actor, old.tag)
     model.objects.create(entity=entity, tag=tag, exclusive_category=exclusive, tagged_by=actor)
@@ -331,7 +357,7 @@ def attach_tag(actor: User, entity_type: EntityType, entity, tag: Tag) -> bool:
 def apply_tag(actor: User, entity_type: object, entity_public_id: str, tag_public_id: str) -> bool:
     kind = parse_entity_type(entity_type)
     tag = get_tag(tag_public_id)
-    fresh = _check_can_apply(actor, kind, tag)
+    fresh = check_can_apply(actor, kind, tag)
     entity = get_entity(kind, entity_public_id, for_update=True)
     if tagging_model(kind).objects.filter(entity=entity, tag=tag).exists():
         return False
@@ -339,7 +365,7 @@ def apply_tag(actor: User, entity_type: object, entity_public_id: str, tag_publi
     return attach_tag(fresh, kind, entity, tag)
 
 
-def _check_can_remove(actor: User, tag: Tag) -> None:
+def check_can_remove(actor: User, tag: Tag) -> None:
     if tag.category_id and tag.category.is_restricted and actor.role != Role.ADMIN:
         raise PermissionDenied("Only Admins can remove tags from this category.")
 
@@ -349,9 +375,13 @@ def remove_tag(actor: User, entity_type: object, entity_public_id: str, tag_publ
     kind = parse_entity_type(entity_type)
     tag = get_tag(tag_public_id)
     fresh = require_role(actor, TAGGING_ROLE[kind])
-    _check_can_remove(fresh, tag)
+    check_can_remove(fresh, tag)
     entity = get_entity(kind, entity_public_id, for_update=True)
-    deleted, _ = tagging_model(kind).objects.filter(entity=entity, tag=tag).delete()
+    rows = tagging_model(kind).objects.filter(entity=entity, tag=tag)
+    exclusive = exclusive_category(tag)
+    if exclusive is not None and rows.exists():
+        check_step_change(fresh, kind, entity, exclusive, tag, None)
+    deleted, _ = rows.delete()
     if deleted:
         touch(entity, fresh)
         _audit_tag(kind, entity, Action.UNTAGGED, fresh, tag)
@@ -416,13 +446,19 @@ def set_tags(
     to_add = [t for t in wanted if t.public_id not in current]
     to_remove = [t for pid, t in current.items() if pid not in wanted_ids]
     for tag in to_add:
-        _check_can_apply(fresh, kind, tag)
+        check_can_apply(fresh, kind, tag)
     for tag in to_remove:
-        _check_can_remove(fresh, tag)
+        check_can_remove(fresh, tag)
     if not to_add and not to_remove:
         return False
     touch(entity, fresh)
+    replaced = {t.category_id for t in to_add if exclusive_category(t) is not None}
     for tag in to_remove:
+        if tag.category_id in replaced:
+            continue  # attach_tag swaps it, so the rules see one step change
+        exclusive = exclusive_category(tag)
+        if exclusive is not None:
+            check_step_change(fresh, kind, entity, exclusive, tag, None)
         model.objects.filter(entity=entity, tag=tag).delete()
         _audit_tag(kind, entity, Action.UNTAGGED, fresh, tag)
     for tag in to_add:

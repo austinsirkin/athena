@@ -3,12 +3,10 @@
 from django.urls import path
 from drf_spectacular.views import SpectacularAPIView
 
-from core import api as meta_api
-
-from .views import attributes, auth, cases, projects, tags, users
+from .views import attributes, auth, cases, meta, projects, tags, users
 
 urlpatterns = [
-    path("meta", meta_api.meta, name="meta"),
+    path("meta", meta.meta, name="meta"),
     path("schema", SpectacularAPIView.as_view(), name="schema"),
     # auth
     path("auth/csrf", auth.CsrfView.as_view(), name="auth-csrf"),

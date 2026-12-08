@@ -35,7 +35,7 @@ def test_everyone_lists_projects_alphabetically(as_reader, admin):
 
 
 def test_archived_projects_hidden_unless_asked(as_admin, project):
-    as_admin.patch(url(project), {"is_archived": True})
+    as_admin.patch(url(project), {"is_archived": True, "expected_version": 1})
     assert as_admin.get(f"{API}/projects").json()["results"] == []
     shown = as_admin.get(f"{API}/projects", {"include_archived": "true"}).json()["results"]
     assert [p["id"] for p in shown] == [project.public_id]
@@ -101,7 +101,7 @@ def test_admin_edits_project_fields_and_tags(as_admin, admin, project):
 
 
 def test_project_stale_edit_conflicts(as_admin, project):
-    as_admin.patch(url(project), {"name": "A"})
+    as_admin.patch(url(project), {"name": "A", "expected_version": 1})
     response = as_admin.patch(url(project), {"name": "B", "expected_version": 1})
     assert response.status_code == 409
     assert response.json()["code"] == "stale_version"
@@ -141,6 +141,12 @@ def test_membership_with_unknown_user_is_404(as_admin, project):
 
 
 def test_project_history(as_reader, as_admin, project):
-    as_admin.patch(url(project), {"name": "Renamed"})
+    as_admin.patch(url(project), {"name": "Renamed", "expected_version": 1})
     actions = [e["action"] for e in as_reader.get(url(project, "/history")).json()["results"]]
     assert actions == ["updated", "created"]
+
+
+def test_project_update_without_expected_version_is_refused(as_admin, project):
+    response = as_admin.patch(url(project), {"name": "Blind write"})
+    assert response.status_code == 400
+    assert "expected_version" in response.json()["field_errors"]

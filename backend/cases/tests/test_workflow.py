@@ -71,10 +71,10 @@ def test_free_tags_survive_a_move(creator, case, review):
     assert CaseTag.objects.filter(entity=case, tag=urgent).exists()
 
 
-def test_case_without_a_step_can_be_moved_in(creator, project, review):
+def test_case_without_a_step_can_be_moved_in(creator, project, triage):
     case = create_case(creator, title="New", project=project.public_id)
     assert current_step(case) is None
-    assert current_step(move(creator, case, review)) == review
+    assert current_step(move(creator, case, triage)) == triage
 
 
 def test_moving_to_the_current_step_changes_nothing(creator, case, triage):
@@ -171,5 +171,5 @@ def test_moving_after_the_project_changes_workflow(admin, creator, case, project
     update_project(admin, project.public_id, {"workflow": other.public_id})
     case.refresh_from_db()
     assert current_step(case) is None  # the old step belongs to the old workflow
-    given = steps(other)[1]
-    assert current_step(move(creator, case, given)) == given
+    requested = steps(other)[0]
+    assert current_step(move(creator, case, requested)) == requested

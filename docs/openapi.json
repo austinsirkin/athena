@@ -973,7 +973,7 @@
             "patch": {
                 "operationId": "cases_partial_update",
                 "description": "Signed-in, active users. ``write_permission`` (if set) applies to\nPOST/PUT/PATCH/DELETE on top of the base check.",
-                "summary": "Update a case (Creator or Admin). Send expected_version to avoid overwriting.",
+                "summary": "Update a case (Creator or Admin). expected_version is required.",
                 "parameters": [
                     {
                         "in": "path",
@@ -4424,6 +4424,15 @@
                     },
                     "permissions": {
                         "$ref": "#/components/schemas/CasePermissions"
+                    },
+                    "review": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/ReviewStatus"
+                            }
+                        ],
+                        "nullable": true,
+                        "description": "Null when the case is in no project."
                     }
                 },
                 "required": [
@@ -4435,6 +4444,7 @@
                     "id",
                     "permissions",
                     "project",
+                    "review",
                     "tags",
                     "title",
                     "updated_at",
@@ -4895,7 +4905,7 @@
                     "expected_version": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "The version you loaded; 409 if it changed."
+                        "description": "Required: the version you loaded; 409 if someone changed the case since."
                     },
                     "title": {
                         "type": "string",
@@ -4968,7 +4978,8 @@
                 "properties": {
                     "expected_version": {
                         "type": "integer",
-                        "minimum": 1
+                        "minimum": 1,
+                        "description": "Required: the version you loaded; 409 if someone changed the project since."
                     },
                     "name": {
                         "type": "string",
@@ -5190,6 +5201,50 @@
                     "name"
                 ]
             },
+            "ReviewStatus": {
+                "type": "object",
+                "properties": {
+                    "workflow": {
+                        "$ref": "#/components/schemas/WorkflowRef"
+                    },
+                    "step": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/Tag"
+                            }
+                        ],
+                        "nullable": true
+                    },
+                    "next_step": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/Tag"
+                            }
+                        ],
+                        "nullable": true
+                    },
+                    "complete": {
+                        "type": "boolean",
+                        "description": "True once the case is at its workflow's last step."
+                    },
+                    "next_needs_admin": {
+                        "type": "boolean",
+                        "description": "The next step is the approval (Admins only)."
+                    },
+                    "can_advance": {
+                        "type": "boolean",
+                        "description": "The viewer may move the case to the next step."
+                    }
+                },
+                "required": [
+                    "can_advance",
+                    "complete",
+                    "next_needs_admin",
+                    "next_step",
+                    "step",
+                    "workflow"
+                ]
+            },
             "RoleEnum": {
                 "enum": [
                     "reader",
@@ -5299,7 +5354,8 @@
                     },
                     "position": {
                         "type": "integer",
-                        "minimum": 0
+                        "minimum": 0,
+                        "description": "Defaults to after the category's last tag."
                     }
                 },
                 "required": [

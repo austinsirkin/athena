@@ -171,7 +171,7 @@ def test_creator_updates_case_and_version_bumps(as_creator, case, reader):
 
 
 def test_stale_version_is_a_conflict(as_creator, case):
-    as_creator.patch(url(case), {"title": "First"})
+    as_creator.patch(url(case), {"title": "First", "expected_version": 1})
     response = as_creator.patch(url(case), {"title": "Second", "expected_version": 1})
     assert response.status_code == 409
     assert response.json()["code"] == "stale_version"
@@ -198,7 +198,9 @@ def test_patch_cannot_touch_system_fields(as_admin, case):
 def test_patch_sets_complete_tag_set(as_creator, case, creator):
     a = create_tag(creator, name="Alpha")
     b = create_tag(creator, name="Beta")
-    first = as_creator.patch(url(case), {"tags": [a.public_id, b.public_id]}).json()
+    first = as_creator.patch(
+        url(case), {"tags": [a.public_id, b.public_id], "expected_version": 1}
+    ).json()
     assert {t["name"] for t in first["tags"]} == {"Alpha", "Beta"}
     second = as_creator.patch(url(case), {"tags": [b.public_id], "expected_version": 2}).json()
     assert [t["name"] for t in second["tags"]] == ["Beta"]
@@ -212,7 +214,9 @@ def test_patch_tags_with_stale_version_conflicts(as_creator, case, creator):
 
 
 def test_patch_is_all_or_nothing(as_creator, case):
-    response = as_creator.patch(url(case), {"title": "Changed", "tags": ["TAAAAAAAAAA"]})
+    response = as_creator.patch(
+        url(case), {"title": "Changed", "tags": ["TAAAAAAAAAA"], "expected_version": 1}
+    )
     assert response.status_code == 404
     case.refresh_from_db()
     assert case.title == "Chest pain triage" and case.version == 1
@@ -220,22 +224,30 @@ def test_patch_is_all_or_nothing(as_creator, case):
 
 def test_two_review_steps_at_once_are_refused(as_creator, case, review):
     _, steps = review
-    response = as_creator.patch(url(case), {"tags": [steps[0].public_id, steps[1].public_id]})
+    response = as_creator.patch(
+        url(case), {"tags": [steps[0].public_id, steps[1].public_id], "expected_version": 1}
+    )
     assert response.status_code == 400
     assert "tags" in response.json()["field_errors"]
 
 
 def test_custom_fields_update_and_clear(as_creator, admin, case):
     define_attribute(admin, entity_type="case", key="ward", label="W", data_type="text")
-    set_body = as_creator.patch(url(case), {"attributes": {"ward": "4B"}}).json()
+    set_body = as_creator.patch(
+        url(case), {"attributes": {"ward": "4B"}, "expected_version": 1}
+    ).json()
     assert set_body["attributes"] == {"ward": "4B"}
-    cleared = as_creator.patch(url(case), {"attributes": {"ward": None}}).json()
+    cleared = as_creator.patch(
+        url(case), {"attributes": {"ward": None}, "expected_version": 2}
+    ).json()
     assert cleared["attributes"] == {}
 
 
 def test_custom_field_type_errors_name_the_field(as_creator, admin, case):
     define_attribute(admin, entity_type="case", key="severity", label="S", data_type="number")
-    response = as_creator.patch(url(case), {"attributes": {"severity": "high"}})
+    response = as_creator.patch(
+        url(case), {"attributes": {"severity": "high"}, "expected_version": 1}
+    )
     assert response.status_code == 400
     assert "severity" in response.json()["field_errors"]
 
@@ -282,7 +294,7 @@ def test_deletion_log_is_admin_only(request, client_fixture):
 
 
 def test_history_lists_changes_newest_first(as_reader, as_creator, case):
-    as_creator.patch(url(case), {"title": "Renamed"})
+    as_creator.patch(url(case), {"title": "Renamed", "expected_version": 1})
     events = as_reader.get(url(case, "/history")).json()["results"]
     assert [e["action"] for e in events] == ["updated", "created"]
     assert events[0]["changes"]["title"] == {"from": "Chest pain triage", "to": "Renamed"}
@@ -401,3 +413,11 @@ def test_non_object_body_is_400(as_creator, body):
     response = as_creator.post(f"{API}/cases", body)
     assert response.status_code == 400
     assert not Case.objects.exists()
+
+
+def test_update_without_expected_version_is_refused(as_creator, case):
+    response = as_creator.patch(url(case), {"title": "Blind write"})
+    assert response.status_code == 400
+    assert "expected_version" in response.json()["field_errors"]
+    case.refresh_from_db()
+    assert case.title != "Blind write"

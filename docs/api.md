@@ -55,10 +55,10 @@ errors and is keyed by request field (nested fields use dots, `items.0.name`).
 
 | Status | Codes | Meaning |
 |---|---|---|
-| 400 | `invalid`, `malformed_request`, `invalid_credentials` | Bad input, bad JSON, or wrong email/password |
+| 400 | `invalid`, `malformed_request`, `invalid_credentials`, `review_order` | Bad input, bad JSON, wrong email/password, or a step change that skips a review step |
 | 401 | `not_authenticated` | Not signed in (or the account was deactivated) |
-| 403 | `permission_denied`, `csrf_failed` | Role too low, or missing/stale CSRF token |
-| 404 | `not_found` | No such record, or a malformed id |
+| 403 | `permission_denied`, `csrf_failed` | Role too low (including approving or reopening a case without being an Admin), or missing/stale CSRF token |
+| 404 | `not_found` | No such record, a malformed id, or no such endpoint (any unknown path under `/api/` answers in this shape) |
 | 405 | `method_not_allowed` | |
 | 409 | `stale_version`, `email_taken`, `duplicate`, `last_admin`, `self_deactivate`, `has_cases`, `exclusive_violation`, `choice_in_use`, `conflict` | The request conflicts with current data |
 | 415 | `unsupported_media_type` | Not JSON (or not multipart for icons) |
@@ -101,13 +101,13 @@ create-case button for Creator and above; the API follows the UI spec
 | `GET cases/recent` | signed in | Dashboard: my 10 most recently updated cases (created by or assigned to me) |
 | `GET cases/latest?limit=` | signed in | Cases page before a search: everyone's most recently updated cases (default 25, at most 100) |
 | `POST cases` | Creator+ | Create, with optional `project`, `assignee`, `tags`, `attributes` |
-| `GET cases/{id}` | signed in | Case with tags, custom fields and `permissions` |
-| `PATCH cases/{id}` | Creator+ | Any of `title`, `description`, `project`, `assignee`, `attributes`, `tags` (complete set), with `expected_version` |
+| `GET cases/{id}` | signed in | Case with tags, custom fields, `permissions` and `review` (its workflow, current step, next step, `complete`, `next_needs_admin`, and `can_advance` for the viewer; null outside projects) |
+| `PATCH cases/{id}` | Creator+ | Any of `title`, `description`, `project`, `assignee`, `attributes`, `tags` (complete set); `expected_version` is required |
 | `DELETE cases/{id}?expected_version=` | Admin | Delete; logged in the deletion log, history kept |
 | `GET cases/{id}/history` | signed in | Change history, also after deletion |
 | `GET cases/deleted` | Admin | Deletion log: case id, who, when |
 | `POST cases/{id}/tags {tag}` / `DELETE cases/{id}/tags/{tag}` | Creator+ | Apply or remove one tag; a review step replaces the current step |
-| `POST cases/{id}/step {step, expected_version}` | Creator+ (Admin for restricted workflows) | Board drag and drop: put the case at a step of its project's workflow. 400 on `step` if the case has no project, the project is archived, or the step is retired or from another workflow; 409 `stale_version` if the case changed |
+| `POST cases/{id}/step {step, expected_version}` | Creator+ (Admin for restricted workflows, and for approving or reopening) | Board drag and drop: put the case at a step of its project's workflow, following the [review order](#review-order). 400 on `step` if the case has no project, the project is archived, the step is retired or from another workflow, or it skips a step (`review_order`); 403 when a non-Admin approves or reopens; 409 `stale_version` if the case changed |
 | `GET users?q=&role=&limit=` | signed in | Search by id, name fragment, role; exact email for Admins; empty `q` lists newest |
 | `GET users/recent?role=` | signed in | Permissions page: 20 newest users |
 | `GET users/{id}` | signed in | Profile (private fields only for self and Admins) |
@@ -119,13 +119,13 @@ create-case button for Creator and above; the API follows the UI spec
 | `POST users/{id}/tags` / `DELETE users/{id}/tags/{tag}` | Admin | Tag a user |
 | `GET projects?q=&mine=&include_archived=` | signed in | Top-nav list, search, or my projects |
 | `POST projects` | Admin | Create; `workflow` (a review workflow's id) is required: it is the type of record every case in the project is. It can be changed on PATCH but never cleared |
-| `GET/PATCH/DELETE projects/{id}` | signed in / Admin | Detail with members; edit everything but the id; delete only when empty |
+| `GET/PATCH/DELETE projects/{id}` | signed in / Admin | Detail with members; edit everything but the id (`expected_version` required on PATCH); delete only when empty |
 | `POST/DELETE projects/{id}/members/{user}` | Admin | Membership |
 | `GET projects/{id}/board?per_column=` | signed in | Swim lanes: one column per step of the project's workflow, each with its `total` and newest cases (default 50); a leading `step: null` column holds cases with no step of this workflow |
 | `GET projects/{id}/history` | signed in | Change history |
 | `POST projects/{id}/tags` / `DELETE projects/{id}/tags/{tag}` | Admin | Tag a project |
 | `GET tags?q=&applies_to=` | signed in | Tag picker search |
-| `POST tags` | Creator+ (Admin for categories) | Create a tag |
+| `POST tags` | Creator+ (Admin for categories) | Create a tag; without `position` it goes after its category's last tag, so steps keep the order they were added in |
 | `GET/PATCH tags/{id}` | signed in / Admin | Rename, recolour, reorder, retire |
 | `GET tag-categories` | signed in | Categories with their tags; `exclusive` categories are review workflows, tags ordered by `position` are the steps |
 | `POST tag-categories`, `GET/PATCH tag-categories/{id}` | Admin | Create or reconfigure (`exclusive`, `restricted`, `applies_to_*`) |
@@ -155,11 +155,24 @@ The full shapes are in the schema. In short:
 - **Custom field values**: text, booleans and choices as JSON; numbers as
   exact decimal strings (`"4.5"`); dates and date-times in ISO 8601.
 
+## Review order
+
+Every way a case's step can change (board move, the case form's tag set,
+`POST/DELETE cases/{id}/tags`, creating a case with tags) follows the same
+rules, in `cases.review`:
+
+- A case starts at the workflow's first step and moves forward one step at a
+  time, so it can't reach the last step without passing every review step
+  (400 `review_order`, naming the skipped steps). Moving back is allowed.
+- The last step is the approval: only an Admin moves a case into it, and
+  only an Admin moves a completed case out of it or clears its step (403).
+- Retired steps are not required.
+
 ## Concurrency
 
 Cases and projects carry a `version` that increases on every change. Send the
-version you loaded as `expected_version`; if someone saved in between, the API
-answers 409 `stale_version` and changes nothing. A `PATCH` that sets fields and
+version you loaded as `expected_version` (required on `PATCH`); if someone
+saved in between, the API answers 409 `stale_version` and changes nothing. A `PATCH` that sets fields and
 tags is one transaction: if any part fails, nothing is saved.
 
 ## Security design

@@ -88,7 +88,7 @@ class TagsView(AthenaView):
             category_public_id=data.get("category") or None,
             color=data.get("color"),
             description=data.get("description", ""),
-            position=data.get("position", 0),
+            position=data.get("position"),
         )
         return render(TagSerializer, tag_dict(tag), status=status.HTTP_201_CREATED)
 

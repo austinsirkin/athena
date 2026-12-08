@@ -7,6 +7,7 @@ from rest_framework.response import Response
 
 from cases import queries
 from cases import services as case_services
+from cases.review import review_status
 from cases.workflow import move_case_to_step
 from core.entities import EntityType
 from core.exceptions import NotFound
@@ -14,7 +15,14 @@ from core.ids import is_valid_public_id
 from tagging.services import tags_for
 
 from ..permissions import AdminOnly, CreatorOrAbove
-from ..presenters import bulk_attributes, case_dict, case_list, deletion_dict, event_dict
+from ..presenters import (
+    bulk_attributes,
+    case_dict,
+    case_list,
+    deletion_dict,
+    event_dict,
+    review_dict,
+)
 from ..serializers import (
     CaseCreateSerializer,
     CaseDetailSerializer,
@@ -41,6 +49,7 @@ def case_response(case, viewer, *, status_code: int = 200) -> Response:
     tags = tags_for(EntityType.CASE, case)
     attributes = bulk_attributes(EntityType.CASE, [case])[case.pk]
     body = case_dict(case, tags=tags, attributes=attributes, viewer=viewer)
+    body["review"] = review_dict(review_status(case), viewer)
     return render(CaseDetailSerializer, body, status=status_code)
 
 
@@ -150,7 +159,7 @@ class CaseDetailView(AthenaView):
         return case_response(case_services.get_case(public_id), self.actor())
 
     @docs(
-        summary="Update a case (Creator or Admin). Send expected_version to avoid overwriting.",
+        summary="Update a case (Creator or Admin). expected_version is required.",
         request=CaseUpdateSerializer,
         responses={200: CaseDetailSerializer},
         errors=(400, 401, 403, 404, 409),
@@ -158,7 +167,7 @@ class CaseDetailView(AthenaView):
     )
     def patch(self, request, public_id: str):
         data = validated(CaseUpdateSerializer, request)
-        expected_version = data.pop("expected_version", None)
+        expected_version = data.pop("expected_version")
         tags = data.pop("tags", None)
         case = case_services.edit_case(
             self.actor(), public_id, data, tags=tags, expected_version=expected_version

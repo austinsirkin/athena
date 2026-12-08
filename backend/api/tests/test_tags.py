@@ -48,9 +48,12 @@ def test_admin_renames_a_step(as_admin):
 
 def test_moving_a_case_through_steps_replaces_the_step(as_admin, as_creator, case):
     _, steps = make_workflow(as_admin)
-    for step in steps:
+    for step in steps[:-1]:
         response = as_creator.post(f"{API}/cases/{case.public_id}/tags", {"tag": step})
         assert response.json() == {"changed": True}
+    # the last step is the approval, an Admin's
+    response = as_admin.post(f"{API}/cases/{case.public_id}/tags", {"tag": steps[-1]})
+    assert response.json() == {"changed": True}
     tags = as_creator.get(f"{API}/cases/{case.public_id}").json()["tags"]
     assert [t["name"] for t in tags] == ["Approved"]
     history = as_creator.get(f"{API}/cases/{case.public_id}/history").json()["results"]

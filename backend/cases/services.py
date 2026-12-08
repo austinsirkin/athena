@@ -22,7 +22,7 @@ from core.entities import EntityType
 from core.exceptions import Conflict, ValidationFailed
 from core.registry import get_entity
 from core.text import clean_text
-from tagging.services import _check_can_apply, attach_tag, get_tag, set_tags
+from tagging.services import attach_tag, check_can_apply, get_tag, set_tags, tags_for
 
 from .models import DESCRIPTION_MAX_LENGTH, TITLE_MAX_LENGTH, Case, CaseDeletionLog
 
@@ -108,7 +108,7 @@ def create_case(
         raise ValidationFailed.for_field("tags", f"At most {MAX_TAGS_ON_CREATE} tags.")
     resolved_tags = [get_tag(t) for t in tag_ids]
     for tag in resolved_tags:
-        _check_can_apply(creator, EntityType.CASE, tag)
+        check_can_apply(creator, EntityType.CASE, tag)
     case.save()
     attr_changes = write_values(creator, EntityType.CASE, case, attributes or {}, creating=True)
     record_event(
@@ -234,8 +234,6 @@ def get_case(public_id: str) -> Case:
 
 def case_detail(public_id: str) -> dict[str, Any]:
     """Everything a case page shows, in one call."""
-    from tagging.services import tags_for
-
     case = get_case(public_id)
     return {
         "case": case,

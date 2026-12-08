@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from cases.board import COLUMN_MAX_LIMIT, clamp_limit, project_board
 from cases.services import create_case
-from projects.board import COLUMN_MAX_LIMIT, clamp_limit, project_board
+from cases.testing import walk_to
 from projects.services import create_project
 from projects.workflows import steps
 from tagging import services as tags
@@ -25,10 +26,11 @@ def step(workflow):
     return {"triage": triage, "review": review, "approved": approved}
 
 
-def add_case(creator, project, title, *tag_list):
-    return create_case(
-        creator, title=title, project=project.public_id, tags=[t.public_id for t in tag_list]
-    )
+def add_case(actor, project, title, step=None):
+    case = create_case(actor, title=title, project=project.public_id)
+    if step is not None:
+        walk_to(actor, case, step)
+    return case
 
 
 def column_names(board):
@@ -46,10 +48,10 @@ def test_empty_project_has_one_column_per_active_step(project):
     assert board.workflow == project.workflow
 
 
-def test_cases_sit_in_their_step_column_newest_first(creator, project, step):
+def test_cases_sit_in_their_step_column_newest_first(admin, creator, project, step):
     add_case(creator, project, "old", step["triage"])
     add_case(creator, project, "new", step["triage"])
-    add_case(creator, project, "done", step["approved"])
+    add_case(admin, project, "done", step["approved"])
     board = project_board(project)
     triage, review, approved = board.columns
     assert titles(triage) == ["new", "old"] and triage.total == 2
@@ -68,7 +70,7 @@ def test_cases_without_a_step_get_a_leading_column(creator, project, step):
 def test_a_step_from_another_workflow_counts_as_no_step(admin, creator, project):
     other = new_workflow(admin, name="Other flow", steps=("Elsewhere",))
     (elsewhere,) = steps(other)
-    add_case(creator, project, "foreign", elsewhere)
+    add_case(admin, project, "foreign", elsewhere)
     board = project_board(project)
     assert column_names(board)[0] is None and titles(board.columns[0]) == ["foreign"]
 
@@ -84,7 +86,7 @@ def test_retired_step_shows_only_while_it_holds_cases(admin, creator, project, s
     case = add_case(creator, project, "stuck", step["review"])
     tags.update_tag(admin, step["review"].public_id, {"is_active": False})
     assert column_names(project_board(project)) == ["Triage", "Clinical review", "Approved"]
-    tags.set_tags(admin, "case", case.public_id, [step["approved"].public_id])
+    tags.set_tags(admin, "case", case.public_id, [step["approved"].public_id])  # next active step
     assert column_names(project_board(project)) == ["Triage", "Approved"]
 
 

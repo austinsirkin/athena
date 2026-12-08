@@ -175,12 +175,26 @@ export const caseSummarySchema = z.object({
 });
 export type CaseSummary = z.infer<typeof caseSummarySchema>;
 
+/** Where a case stands in its project's review workflow. The last step is
+ * the approval: only Admins move a case there, and only from the step before. */
+export const reviewStatusSchema = z.object({
+  workflow: workflowRefSchema,
+  step: tagSchema.nullable(),
+  next_step: tagSchema.nullable(),
+  complete: z.boolean(),
+  next_needs_admin: z.boolean(),
+  can_advance: z.boolean(),
+});
+export type ReviewStatus = z.infer<typeof reviewStatusSchema>;
+
 export const caseSchema = caseSummarySchema.extend({
   description: z.string(),
   created_by: userRefSchema,
   updated_by: userRefSchema,
   attributes: attributesSchema,
   permissions: casePermissionsSchema.optional(),
+  /** Null when the case is in no project; absent on list rows. */
+  review: reviewStatusSchema.nullable().optional(),
 });
 export type Case = z.infer<typeof caseSchema>;
 

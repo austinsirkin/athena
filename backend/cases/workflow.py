@@ -22,9 +22,10 @@ from core.entities import EntityType
 from core.exceptions import Conflict, ValidationFailed
 from core.registry import get_entity, touch
 from tagging.models import Tag
-from tagging.services import _check_can_apply, attach_tag, get_tag
+from tagging.services import attach_tag, check_can_apply, get_tag
 
-from .models import Case, CaseTag
+from .models import Case
+from .review import current_step_in
 
 STALE_MESSAGE = "This case was changed by someone else. Reload and try again."
 
@@ -52,12 +53,7 @@ def check_step_belongs(case: Case, step: Tag) -> None:
 
 
 def current_step(case: Case) -> Tag | None:
-    row = (
-        CaseTag.objects.filter(entity=case, tag__category_id=case.project.workflow_id)
-        .select_related("tag")
-        .first()
-    )
-    return row.tag if row else None
+    return current_step_in(case, case.project.workflow)
 
 
 @transaction.atomic
@@ -74,9 +70,9 @@ def move_case_to_step(
         raise Conflict(STALE_MESSAGE, code="stale_version")
     check_movable(case)
     check_step_belongs(case, step)
-    _check_can_apply(mover, EntityType.CASE, step)
+    check_can_apply(mover, EntityType.CASE, step)
     if current_step(case) == step:
         return case
     touch(case, mover)  # bump first so the history rows carry the new version
-    attach_tag(mover, EntityType.CASE, case, step)
+    attach_tag(mover, EntityType.CASE, case, step, field="step")
     return case

@@ -153,12 +153,12 @@ def test_users_and_projects_are_tagged_by_admins_only(admin, creator, reader):
     assert [t.name for t in tags.tags_for("user", reader)] == ["On call"]
 
 
-def test_exclusive_category_moves_between_steps(creator, review, case):
+def test_exclusive_category_moves_between_steps(admin, creator, review, case):
     _, (triage, clinical, approved) = review
     tags.apply_tag(creator, "case", case.public_id, triage.public_id)
     tags.apply_tag(creator, "case", case.public_id, clinical.public_id)
     assert case_tag_names(case) == ["Clinical review"]
-    tags.apply_tag(creator, "case", case.public_id, approved.public_id)
+    tags.apply_tag(admin, "case", case.public_id, approved.public_id)
     assert case_tag_names(case) == ["Approved"]
     actions = list(
         AuditEvent.objects.filter(
@@ -243,3 +243,13 @@ def test_search_tags(admin, review):
     assert [t.name for t in tags.search_tags("tri", entity_type="case")] == ["Triage"]
     assert tags.search_tags("%") == []
     assert len(tags.search_tags("")) == 5
+
+
+def test_new_steps_go_after_the_last_one_by_default(admin):
+    flow = tags.create_category(admin, name="Flow", is_exclusive=True)
+    made = [tags.create_tag(admin, name=n, category_public_id=flow.public_id) for n in "CBA"]
+    assert [t.position for t in made] == [0, 1, 2]
+    pinned = tags.create_tag(admin, name="Z", category_public_id=flow.public_id, position=0)
+    assert pinned.position == 0
+    assert tags.create_tag(admin, name="free").position == 0
+    assert tags.next_position(None) == 0

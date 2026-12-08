@@ -1103,3 +1103,14 @@ textarea.input {
 .board-card__move select {
   width: 100%;
 }
+
+/* Case page: review status and the next move */
+.review-panel {
+  display: grid;
+  gap: var(--space-3, 0.75rem);
+  justify-items: start;
+  margin-bottom: var(--space-5, 1.5rem);
+}
+.review-panel p {
+  margin: 0;
+}

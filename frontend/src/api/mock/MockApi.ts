@@ -100,6 +100,9 @@ const conflict = (code: string, message: string) =>
 
 const clone = <T>(value: T): T => structuredClone(value);
 
+export const APPROVE_DENIED = "Only an Admin can approve a case (move it to the last step).";
+export const REOPEN_DENIED = "Only an Admin can reopen a completed case.";
+
 export class MockApi implements AthenaApi {
   private users = new Map<string, StoredUser>();
   private cases = new Map<string, StoredCase>();
@@ -250,7 +253,80 @@ export class MockApi implements AthenaApi {
         can_edit: ROLE_RANK[viewer.role] >= ROLE_RANK.creator,
         can_delete: viewer.role === "admin",
       },
+      review: this.reviewStatus(c, viewer),
     });
+  }
+
+  // ---------------------------------------------------------------- review order
+  // Same rules as `cases.review` in the API: a case starts at the first step
+  // and moves forward one step at a time; only Admins move it into the last
+  // step (the approval) or out of it.
+
+  private activeSteps(categoryId: string): StoredTag[] {
+    const key = (t: StoredTag) => [t.position, t.name, t.id] as const;
+    return [...this.tags.values()]
+      .filter((t) => t.categoryId === categoryId && t.is_active)
+      .sort((a, b) => {
+        const [x, y] = [key(a), key(b)];
+        return x[0] - y[0] || x[1].localeCompare(y[1]) || x[2].localeCompare(y[2]);
+      });
+  }
+
+  private reviewStatus(c: StoredCase, viewer: StoredUser): Case["review"] {
+    const project = c.project ? this.projects.get(c.project.id) : undefined;
+    if (!project) return null;
+    const workflow = this.categories.get(project.workflowId)!;
+    const steps = this.activeSteps(workflow.id);
+    const stepId = this.stepOf(c, workflow.id);
+    const final = steps.at(-1);
+    const complete = stepId !== null && stepId === final?.id;
+    const index = stepId === null ? -1 : steps.findIndex((s) => s.id === stepId);
+    const next = complete ? undefined : steps[index + 1];
+    const needsAdmin = next !== undefined && next.id === final?.id;
+    const mayMove = ROLE_RANK[viewer.role] >= ROLE_RANK.creator;
+    return {
+      workflow: { id: workflow.id, name: workflow.name },
+      step: stepId ? (this.tagsFor([stepId])[0] ?? null) : null,
+      next_step: next ? (this.tagsFor([next.id])[0] ?? null) : null,
+      complete,
+      next_needs_admin: needsAdmin,
+      can_advance: Boolean(next && mayMove && (!needsAdmin || viewer.role === "admin")),
+    };
+  }
+
+  private checkReviewOrder(me: StoredUser, before: string[], after: string[], field: string) {
+    const categoryIds = new Set(
+      [...before, ...after].map((t) => this.tags.get(t)?.categoryId).filter((c): c is string => !!c),
+    );
+    for (const categoryId of categoryIds) {
+      const category = this.categories.get(categoryId);
+      if (!category?.exclusive || !category.applies_to_cases) continue;
+      const inCategory = (ids: string[]) => ids.find((t) => this.tags.get(t)?.categoryId === categoryId) ?? null;
+      const [oldId, newId] = [inCategory(before), inCategory(after)];
+      if (oldId === newId) continue;
+      const steps = this.activeSteps(categoryId);
+      const finalId = steps.at(-1)?.id;
+      if (oldId !== null && oldId === finalId && me.role !== "admin")
+        throw new ApiError("forbidden", REOPEN_DENIED, { status: 403, code: "permission_denied" });
+      if (newId !== null) {
+        const order = (id: string) => {
+          const t = this.tags.get(id)!;
+          return [t.position, t.name, t.id] as const;
+        };
+        const cmp = (a: string, b: string) => {
+          const [x, y] = [order(a), order(b)];
+          return x[0] - y[0] || x[1].localeCompare(y[1]) || x[2].localeCompare(y[2]);
+        };
+        const skipped = steps.filter((s) => (oldId === null || cmp(s.id, oldId) > 0) && cmp(s.id, newId) < 0);
+        if (skipped.length) {
+          const names = skipped.map((s) => `"${s.name}"`).join(", ");
+          const message = `A case moves one step at a time; it must pass through ${names} before "${this.tags.get(newId)!.name}".`;
+          throw new ApiError("validation", message, { status: 400, code: "review_order", fieldErrors: { [field]: [message] } });
+        }
+      }
+      if (newId !== null && newId === finalId && me.role !== "admin")
+        throw new ApiError("forbidden", APPROVE_DENIED, { status: 403, code: "permission_denied" });
+    }
   }
 
   private toProject(p: StoredProject, detail = true): Project {
@@ -587,6 +663,7 @@ export class MockApi implements AthenaApi {
     if (old === stepId) return this.toCase(current, me);
     const next = clone(current);
     next.tagIds = [...next.tagIds.filter((t) => t !== old), stepId];
+    this.checkReviewOrder(me, current.tagIds, next.tagIds, "step");
     next.version += 1;
     next.updated_at = this.timestamp();
     next.updated_by = this.ref(me);
@@ -614,6 +691,7 @@ export class MockApi implements AthenaApi {
     this.validateTags(input.tags, "case", me, errors);
     const attributes = this.validateAttributes("case", input.attributes, errors, true);
     if (Object.keys(errors).length) throw validation(errors);
+    this.checkReviewOrder(me, [], [...new Set(input.tags)], "tags");
     const at = this.timestamp();
     const c: StoredCase = {
       id: newPublicId("C"),
@@ -658,6 +736,7 @@ export class MockApi implements AthenaApi {
       next.attributes = { ...next.attributes, ...this.validateAttributes("case", patch.attributes, errors, false) };
     }
     if (Object.keys(errors).length) throw validation(errors);
+    this.checkReviewOrder(me, current.tagIds, next.tagIds, "tags");
     const changes = this.diff(current, next, ["title", "description", "project", "assignee", "tagIds", "attributes"]);
     if (Object.keys(changes).length === 0) return this.toCase(current, me);
     next.version = current.version + 1;
@@ -1036,7 +1115,8 @@ export class MockApi implements AthenaApi {
       name,
       color: color.toUpperCase(),
       description: input.description ?? "",
-      position: input.position ?? 0, // the API defaults to 0 too
+      // like the API: after the category's last tag
+      position: input.position ?? (categoryId ? Math.max(-1, ...[...this.tags.values()].filter((t) => t.categoryId === categoryId).map((t) => t.position)) + 1 : 0),
       is_active: true,
       categoryId,
     };

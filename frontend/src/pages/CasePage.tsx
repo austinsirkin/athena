@@ -8,6 +8,7 @@ import { canEditCases, isAdmin } from "../auth/roles";
 import { AttributeList } from "../components/AttributeFields";
 import { ConfirmButton } from "../components/ConfirmButton";
 import { ErrorState, Notice, Spinner } from "../components/Feedback";
+import { ReviewPanel } from "../components/ReviewPanel";
 import { TagList } from "../components/TagChip";
 import { formatDateTime } from "../lib/format";
 import { changeLines, describeAction } from "../lib/history";
@@ -115,6 +116,8 @@ export function CasePage() {
           )}
         </div>
         <aside className="card">
+          <h2>Review status</h2>
+          <ReviewPanel c={c} onMoved={reload} />
           <dl className="details">
             <div>
               <dt>Project</dt>

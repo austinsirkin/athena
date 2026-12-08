@@ -215,14 +215,31 @@ const assert = require('assert');
     await page.waitForSelector('text=Moved "Changed elsewhere" to Approved.');
     await lane('Approved').getByRole('link', { name: 'Changed elsewhere' }).waitFor();
     // The keyboard-friendly alternative to dragging.
-    await page.getByRole('combobox', { name: 'Move Clopidogrel response check to' }).selectOption({ label: 'Clinical review' });
-    await lane('Clinical review').getByRole('link', { name: 'Clopidogrel response check' }).waitFor();
+    await page.getByRole('combobox', { name: 'Move Clopidogrel response check to' }).selectOption({ label: 'Triage' });
+    await lane('Triage').getByRole('link', { name: 'Clopidogrel response check' }).waitFor();
+    await page.waitForSelector('text=Moved "Clopidogrel response check" to Triage.');
+    // Review order: a case can't skip a step, even for an Admin; the card goes back.
+    await card('DPYD before fluoropyrimidine').dragTo(lane('Approved'));
+    await page.waitForSelector('text=/must pass through "Clinical review" before "Approved"/');
+    await lane('Triage').getByRole('link', { name: 'DPYD before fluoropyrimidine' }).waitFor();
     await page.screenshot({ path: `${out}/14-board.png`, fullPage: true });
     // The move is in the case's history.
     await page.goto(caseUrl);
     await page.waitForSelector('.history >> text=Approved');
+    await page.waitForSelector('text=/Complete: approved at "Approved"/');
     await page.goto(projectUrl);
     await lane('Approved').getByRole('link', { name: 'Changed elsewhere' }).waitFor();
+  });
+  await step('case page shows the review status and moves the case on', async () => {
+    await page.goto(projectUrl);
+    await page.getByRole('region', { name: 'Triage' }).getByRole('link', { name: 'Clopidogrel response check' }).click();
+    await page.waitForSelector('text=/At "Triage". Next: "Clinical review"./');
+    await page.getByRole('button', { name: 'Move to Clinical review' }).click();
+    await page.getByRole('button', { name: 'Approve (move to Approved)' }).waitFor();
+    await page.screenshot({ path: `${out}/16-review-status.png`, fullPage: true });
+    await page.getByRole('button', { name: 'Approve (move to Approved)' }).click();
+    await page.waitForSelector('text=/Complete: approved at "Approved"/');
+    await page.goto(projectUrl);
   });
   await step('remove custom fields', async () => {
     await page.click('text=Custom fields');

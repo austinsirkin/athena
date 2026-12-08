@@ -15,11 +15,11 @@ from dataclasses import dataclass
 
 from django.db.models import Count, OuterRef, QuerySet, Subquery
 
-from cases.models import Case, CaseTag
+from projects.models import Project
+from projects.workflows import steps
 from tagging.models import Tag, TagCategory
 
-from .models import Project
-from .workflows import steps
+from .models import Case, CaseTag
 
 COLUMN_DEFAULT_LIMIT = 50
 COLUMN_MAX_LIMIT = 200

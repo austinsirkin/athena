@@ -373,3 +373,53 @@ describe("review workflows, the board and removing fields", () => {
   });
 
 });
+
+describe("review order (same rules as cases.review)", () => {
+  async function setup() {
+    api.signInAs(admin);
+    const flow = api.insertWorkflow();
+    const [triage, review, approved] = flow.stepIds as [string, string, string];
+    const project = await api.createProject({ name: "Cardiology", description: "", workflow: flow.id, tags: [], attributes: {} });
+    api.signInAs(creator);
+    const c = await api.createCase({ ...blank, project: project.id, tags: [triage] });
+    return { c, triage, review, approved, project };
+  }
+
+  it("starts at the first step only", async () => {
+    const { review, project } = await setup();
+    await expect(api.createCase({ ...blank, project: project.id, tags: [review] })).rejects.toMatchObject({ code: "review_order", fieldErrors: { tags: expect.any(Array) } });
+  });
+
+  it("refuses skipping a step, even for Admins", async () => {
+    const { c, approved } = await setup();
+    api.signInAs(admin);
+    await expect(api.moveCase(c.id, approved, c.version)).rejects.toMatchObject({ status: 400, code: "review_order", fieldErrors: { step: [expect.stringContaining('"Clinical review"')] } });
+  });
+
+  it("leaves approval and reopening to Admins and reports the status", async () => {
+    const { c, triage, review, approved } = await setup();
+    const atReview = await api.moveCase(c.id, review, c.version);
+    expect(atReview.review).toMatchObject({ step: { name: "Clinical review" }, next_needs_admin: true, can_advance: false, complete: false });
+    await expect(api.moveCase(c.id, approved, atReview.version)).rejects.toMatchObject({ status: 403 });
+    await expect(api.updateCase(c.id, { tags: [approved], expected_version: atReview.version })).rejects.toMatchObject({ status: 403 });
+    api.signInAs(admin);
+    const done = await api.moveCase(c.id, approved, atReview.version);
+    expect(done.review).toMatchObject({ complete: true, next_step: null, can_advance: false });
+    api.signInAs(creator);
+    await expect(api.moveCase(c.id, triage, done.version)).rejects.toMatchObject({ status: 403 });
+    await expect(api.updateCase(c.id, { tags: [], expected_version: done.version })).rejects.toMatchObject({ status: 403 });
+    api.signInAs(admin);
+    expect((await api.moveCase(c.id, triage, done.version)).review?.step?.name).toBe("Triage");
+  });
+
+  it("lets Creators send a case back", async () => {
+    const { c, triage, review } = await setup();
+    const moved = await api.moveCase(c.id, review, c.version);
+    expect((await api.moveCase(c.id, triage, moved.version)).review?.step?.name).toBe("Triage");
+  });
+
+  it("has no review for a case outside projects", async () => {
+    api.signInAs(creator);
+    expect((await api.createCase(blank)).review).toBeNull();
+  });
+});

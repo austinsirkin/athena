@@ -172,6 +172,25 @@ def case_dict(
     return body
 
 
+def review_dict(status, viewer: User | None) -> dict | None:
+    """A case's place in its workflow; ``can_advance`` says whether
+    ``viewer`` may move it to the next step."""
+    if status is None:
+        return None
+    may_move = viewer is not None and viewer.has_role(Role.CREATOR)
+    needs_admin = status.next_needs_admin
+    return {
+        "workflow": workflow_ref(status.workflow),
+        "step": tag_dict(status.step) if status.step else None,
+        "next_step": tag_dict(status.next_step) if status.next_step else None,
+        "complete": status.complete,
+        "next_needs_admin": needs_admin,
+        "can_advance": bool(
+            status.next_step and may_move and (not needs_admin or viewer.has_role(Role.ADMIN))
+        ),
+    }
+
+
 def case_list(cases: Sequence) -> list[dict]:
     cases = list(cases)
     prefetch_related_objects(cases, "project", "assignee", "created_by", "updated_by")
@@ -320,7 +339,7 @@ def event_dict(event: AuditEvent) -> dict:
 
 
 def board_dict(board) -> dict:
-    """``projects.board.Board`` as the API shape; tags and custom fields of
+    """``cases.board.Board`` as the API shape; tags and custom fields of
     every card are loaded in bulk."""
     every_case = [c for column in board.columns for c in column.cases]
     tags = bulk_tags(EntityType.CASE, every_case)

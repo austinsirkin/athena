@@ -17,6 +17,7 @@ from core.exceptions import Conflict, ValidationFailed
 from core.ids import normalize_public_id
 from core.registry import get_entity
 from core.text import clean_text, normalize_search_query
+from tagging.services import set_tags
 
 from .models import Project, ProjectMembership
 from .workflows import resolve_workflow
@@ -146,7 +147,6 @@ def edit_project(
 ) -> Project:
     """One save of the project edit form: fields, custom fields and the
     complete tag set, all or nothing. ``tags=None`` leaves tags unchanged."""
-    from tagging.services import set_tags
 
     if not isinstance(changes, Mapping) or (not changes and tags is None):
         raise ValidationFailed("Nothing to update.")

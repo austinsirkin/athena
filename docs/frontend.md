@@ -85,6 +85,17 @@ reloads. Every move is in the case's history.
 
 ![Project board](screenshots/project-board.png)
 
+**Review status on the case page.** The case page says where the case is in
+its project's workflow ("At "Triage". Next: "Clinical review".", "waiting for
+an Admin to approve", "Complete") and offers the next move as one button when
+the viewer may make it: "Move to Clinical review" for Creators and Admins,
+"Approve (move to Approved)" for Admins only. The API enforces the same
+review order on every path (see [api.md](api.md#review-order)); if it refuses
+a board move, for example one that skips a step, the card goes back and the
+reason is shown.
+
+![Review status on the case page](screenshots/review-status.png)
+
 **Adding cases from the project page.** "Add existing cases" opens a search
 (by id or text); Add files a case under the project, or Move here for a case
 in another project. It is an ordinary case update with the case's version.

@@ -85,7 +85,7 @@ def test_replacing_workflow_step(admin, creator, case):
         create_tag(admin, name=n, category_public_id=review.public_id) for n in ("One", "Two")
     )
     set_tags(creator, "case", case.public_id, [one.public_id])
-    set_tags(creator, "case", case.public_id, [two.public_id])
+    set_tags(admin, "case", case.public_id, [two.public_id])  # the last step: an approval
     assert names(case) == ["Two"]
 
 

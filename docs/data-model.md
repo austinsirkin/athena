@@ -148,7 +148,7 @@ step: the database's one-tag-per-exclusive-category constraint already
 guarantees a case is at one step at a time, and every step change is already
 audited as "tag removed / tag added".
 
-- **Board** (`projects.board.project_board`): one column per step in
+- **Board** (`cases.board.project_board`): one column per step in
   `position` order. Retired steps appear only while cases sit in them, and
   cases without a step of this workflow are in a leading "no step" column.
   Each column returns its total and its newest cases, in a fixed number of
@@ -169,9 +169,27 @@ audited as "tag removed / tag added".
   with Triage, Clinical review, Approved if there is none), then make it
   required.
 
-Not built yet: transition rules between steps (any step can follow any
-other) and the "cannot complete without review and approval" check. Both fit
-in `cases.workflow.move_case_to_step`, which every board move goes through.
+### Review order (`cases.review`)
+
+The workflow's active steps, in `position` order, are the path every case
+takes, and the last step means complete (approved):
+
+- **No skipping.** A case starts at the first step and moves forward one
+  step at a time, so completion is impossible without passing through every
+  review step. Sending a case back to any earlier step is allowed.
+- **Approval is an Admin's.** Only an Admin moves a case into the last step,
+  and (by the rule above) only from the step before it.
+- **Reopening is an Admin's.** Only an Admin moves a completed case out of
+  the last step or clears its step.
+
+The rules are not tied to the board: `tagging` reports every change of a
+record's tag in an exclusive category (apply, remove, the tag set, case
+creation, board move) to `tagging.rules` before writing it, inside the same
+transaction, and `cases` registers `enforce_review_order` there in
+`CasesConfig.ready`. So no path can bypass them, and another module can add
+its own rule (for example "a second reviewer must differ from the first")
+the same way. `cases.review.review_status` gives the case page its current
+step, next step and whether the viewer may advance it.
 
 ## Custom fields (EAV)
 

@@ -180,8 +180,25 @@ class CaseSerializer(s.Serializer):
     attributes = AttributesField
 
 
+class WorkflowRefSerializer(s.Serializer):
+    id = s.CharField()
+    name = s.CharField()
+
+
+class ReviewStatusSerializer(s.Serializer):
+    workflow = WorkflowRefSerializer()
+    step = TagSerializer(allow_null=True)
+    next_step = TagSerializer(allow_null=True)
+    complete = s.BooleanField(help_text="True once the case is at its workflow's last step.")
+    next_needs_admin = s.BooleanField(help_text="The next step is the approval (Admins only).")
+    can_advance = s.BooleanField(help_text="The viewer may move the case to the next step.")
+
+
 class CaseDetailSerializer(CaseSerializer):
     permissions = CasePermissionsSerializer()
+    review = ReviewStatusSerializer(
+        allow_null=True, help_text="Null when the case is in no project."
+    )
 
 
 class CaseListSerializer(s.Serializer):
@@ -199,7 +216,8 @@ class CaseCreateSerializer(StrictSerializer):
 
 class CaseUpdateSerializer(StrictSerializer):
     expected_version = s.IntegerField(
-        required=False, min_value=1, help_text="The version you loaded; 409 if it changed."
+        min_value=1,
+        help_text="Required: the version you loaded; 409 if someone changed the case since.",
     )
     title = s.CharField(required=False, trim_whitespace=False)
     description = s.CharField(required=False, allow_blank=True, trim_whitespace=False)
@@ -246,11 +264,6 @@ class EventListSerializer(s.Serializer):
 # --- projects -------------------------------------------------------------------------
 
 
-class WorkflowRefSerializer(s.Serializer):
-    id = s.CharField()
-    name = s.CharField()
-
-
 class ProjectSerializer(s.Serializer):
     id = s.CharField()
     name = s.CharField()
@@ -281,7 +294,10 @@ class ProjectCreateSerializer(StrictSerializer):
 
 
 class ProjectUpdateSerializer(StrictSerializer):
-    expected_version = s.IntegerField(required=False, min_value=1)
+    expected_version = s.IntegerField(
+        min_value=1,
+        help_text="Required: the version you loaded; 409 if someone changed the project since.",
+    )
     name = s.CharField(required=False, trim_whitespace=False)
     description = s.CharField(required=False, allow_blank=True, trim_whitespace=False)
     is_archived = s.BooleanField(required=False)
@@ -323,7 +339,9 @@ class TagCreateSerializer(StrictSerializer):
     category = s.CharField(required=False, allow_null=True, allow_blank=True)
     color = s.CharField(required=False, allow_null=True)
     description = s.CharField(required=False, allow_blank=True, trim_whitespace=False)
-    position = s.IntegerField(required=False, min_value=0)
+    position = s.IntegerField(
+        required=False, min_value=0, help_text="Defaults to after the category's last tag."
+    )
 
 
 class TagUpdateSerializer(StrictSerializer):

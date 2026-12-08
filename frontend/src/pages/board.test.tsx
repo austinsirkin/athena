@@ -15,9 +15,16 @@ async function boardWorld(role: "admin" | "creator" | "reader" = "creator") {
   const [triage, review, approved] = flow.stepIds as [string, string, string];
   const project = await world.api.createProject({ name: "Cardiology", description: "", workflow: flow.id, tags: [], attributes: {} });
   const warfarin = await world.api.createCase({ ...blank, title: "Warfarin dosing", project: project.id, tags: [triage] });
-  const statin = await world.api.createCase({ ...blank, title: "Statin review", project: project.id, tags: [approved] });
+  const statin = await walkTo(world, await world.api.createCase({ ...blank, title: "Statin review", project: project.id, tags: [triage] }), [review, approved]);
   signedIn(world, role);
   return { world, project, warfarin, statin, steps: { triage, review, approved } };
+}
+
+/** Moves a case forward through `stepIds` one at a time, as the review order requires (the signed-in user must be an Admin to reach the last step). */
+async function walkTo(world: World, start: CaseSummary, stepIds: string[]) {
+  let current = start;
+  for (const stepId of stepIds) current = await world.api.moveCase(current.id, stepId, current.version);
+  return current;
 }
 
 const lane = (name: string) => screen.getByRole("region", { name });
@@ -67,11 +74,11 @@ describe("project board", () => {
     const card = within(lane("Triage")).getByRole("link", { name: "Warfarin dosing" }).closest("li")!;
     expect(card).toHaveAttribute("draggable", "true");
     fireEvent.dragStart(card);
-    fireEvent.dragOver(lane("Approved"));
-    expect(lane("Approved")).toHaveClass("is-drop-target");
-    fireEvent.drop(lane("Approved"));
-    await waitFor(() => expect(within(lane("Approved")).getByRole("link", { name: "Warfarin dosing" })).toBeInTheDocument());
-    expect(move).toHaveBeenCalledWith(warfarin.id, steps.approved, warfarin.version);
+    fireEvent.dragOver(lane("Clinical review"));
+    expect(lane("Clinical review")).toHaveClass("is-drop-target");
+    fireEvent.drop(lane("Clinical review"));
+    await waitFor(() => expect(within(lane("Clinical review")).getByRole("link", { name: "Warfarin dosing" })).toBeInTheDocument());
+    expect(move).toHaveBeenCalledWith(warfarin.id, steps.review, warfarin.version);
   });
 
   it("ignores a drop on the lane the card is already in", async () => {

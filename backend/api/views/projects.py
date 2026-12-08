@@ -7,9 +7,9 @@ from rest_framework.response import Response
 
 from accounts.models import User
 from audit.services import history
+from cases.board import COLUMN_DEFAULT_LIMIT, COLUMN_MAX_LIMIT, project_board
 from core.entities import EntityType
 from projects import services as project_services
-from projects.board import COLUMN_DEFAULT_LIMIT, COLUMN_MAX_LIMIT, project_board
 from tagging.services import tags_for
 
 from ..permissions import AdminOnly
@@ -108,7 +108,7 @@ class ProjectDetailView(AthenaView):
     )
     def patch(self, request, public_id: str):
         data = validated(ProjectUpdateSerializer, request)
-        expected_version = data.pop("expected_version", None)
+        expected_version = data.pop("expected_version")
         tags = data.pop("tags", None)
         project = project_services.edit_project(
             self.actor(), public_id, data, tags=tags, expected_version=expected_version
