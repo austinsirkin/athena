@@ -40,6 +40,16 @@ jobs:
       - run: make test-frontend
       - run: cd frontend && npm run build
 
+  scripts:
+    name: scripts (bats)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-scripts
+
   infra:
     runs-on: ubuntu-latest
     steps:

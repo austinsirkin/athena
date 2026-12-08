@@ -1,0 +1,11 @@
+{
+  "name": "athena-script-tests",
+  "private": true,
+  "description": "Pinned test runner for the shell scripts (bats).",
+  "scripts": {
+    "test": "bats ."
+  },
+  "devDependencies": {
+    "bats": "1.13.0"
+  }
+}
