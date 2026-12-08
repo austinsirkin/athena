@@ -49,6 +49,8 @@ PATH_MARKER_END="# <<< athena dev tools <<<"
 OS_RELEASE_FILE="${ATHENA_OS_RELEASE_FILE:-/etc/os-release}"
 PROC_VERSION_FILE="${ATHENA_PROC_VERSION_FILE:-/proc/version}"
 DOCKER_DESKTOP_EXE="${ATHENA_DOCKER_DESKTOP_EXE:-/mnt/c/Program Files/Docker/Docker/Docker Desktop.exe}"
+# Exists only when systemd is the init system (PID 1).
+SYSTEMD_RUN_DIR="${ATHENA_SYSTEMD_RUN_DIR:-/run/systemd/system}"
 
 # --- Options and state -----------------------------------------------------------
 PREFIX="${HOME}/.local"
@@ -84,13 +86,14 @@ die() {
 }
 
 # record NAME STATUS DETAIL, where STATUS is ok | installed | would-install |
-# skipped | failed. Only "failed" makes the script exit non-zero.
+# skipped | warning | failed. Only "failed" makes the script exit non-zero.
 record() {
   RESULT_NAMES+=("$1")
   RESULT_STATUS+=("$2")
   RESULT_DETAIL+=("${3:-}")
   case "$2" in
     failed) err "$1: ${3:-failed}" ;;
+    warning) warn "$1: ${3:-}" ;;
     *) info "$1: $2${3:+ ($3)}" ;;
   esac
 }
@@ -762,6 +765,39 @@ docker_missing_hint() {
   fi
 }
 
+has_systemd() { [[ -d "$SYSTEMD_RUN_DIR" ]]; }
+have_systemd_for_docker() { has_systemd && have systemctl; }
+
+# Where the docker command comes from: Docker Desktop puts its CLI into WSL
+# through /mnt/wsl/docker-desktop when WSL integration is on.
+docker_cli_is_desktop() {
+  local cli
+  cli="$(command -v docker 2>/dev/null)" || return 1
+  case "$(readlink -f "$cli" 2>/dev/null || echo "$cli")" in
+    *docker-desktop* | /mnt/wsl/* | /mnt/[a-zA-Z]/*) return 0 ;;
+  esac
+  return 1
+}
+
+# What to do when the docker command exists but no daemon answers. The fix
+# depends on who provides Docker and on whether systemd runs (WSL2 starts
+# without systemd unless /etc/wsl.conf turns it on).
+docker_daemon_hint() {
+  if [[ "$OS" == "darwin" ]]; then
+    echo "start Docker Desktop and wait until it says it is running"
+  elif [[ "$WSL" -eq 2 ]] && docker_cli_is_desktop; then
+    echo "start Docker Desktop on Windows and wait until it says it is running (WSL integration for this distro must stay on)"
+  elif [[ "$WSL" -eq 2 ]] && has_systemd; then
+    echo "run 'sudo systemctl start docker' (and 'sudo systemctl enable docker' to start it with WSL)"
+  elif [[ "$WSL" -eq 2 ]]; then
+    echo "this WSL distro runs without systemd, so systemctl can't start Docker. Either run 'sudo service docker start' (needed after every WSL restart), or turn systemd on: add '[boot]' and 'systemd=true' to /etc/wsl.conf, run 'wsl --shutdown' in PowerShell, reopen Ubuntu and run 'sudo systemctl enable --now docker'. Or use Docker Desktop for Windows with WSL integration instead"
+  elif has_systemd; then
+    echo "run 'sudo systemctl start docker' (and 'sudo systemctl enable docker' to start it at boot)"
+  else
+    echo "run 'sudo service docker start'"
+  fi
+}
+
 install_docker_engine() {
   local key="$WORK_DIR/docker.asc" fprs arch
   if [[ "$DISTRO_FAMILY" != "debian" || -z "$DOCKER_REPO_OS" || -z "$DOCKER_CODENAME" ]]; then
@@ -795,10 +831,13 @@ install_docker_engine() {
   if [[ "$(current_uid)" -ne 0 ]]; then
     as_root usermod -aG docker "$(id -un)" || warn "could not add $(id -un) to the docker group"
   fi
-  if have systemctl && systemctl is-system-running >/dev/null 2>&1; then
+  if have_systemd_for_docker; then
     as_root systemctl enable --now docker
   else
-    as_root service docker start
+    as_root service docker start || return 1
+    if [[ "$WSL" -eq 2 ]]; then
+      warn "this WSL distro runs without systemd: run 'sudo service docker start' after each WSL restart, or turn systemd on in /etc/wsl.conf ([boot] systemd=true) and run 'wsl --shutdown'"
+    fi
   fi
 }
 
@@ -834,7 +873,7 @@ step_docker() {
         record docker failed "you can't use the Docker daemon yet: run 'sudo usermod -aG docker \$USER', then log out and in (WSL: 'wsl --shutdown' in PowerShell)"
         ;;
       *)
-        record docker failed "the Docker daemon isn't running: start Docker Desktop, or run 'sudo systemctl start docker'"
+        record docker failed "the Docker daemon isn't running: $(docker_daemon_hint)"
         ;;
     esac
     return 1
@@ -896,11 +935,12 @@ step_project_deps() {
 }
 
 # --- Main ------------------------------------------------------------------------
+# Also listed in the summary (status "warning"), so it can't scroll away.
 preflight_warnings() {
   if [[ "$WSL" -eq 2 ]]; then
     case "$REPO_ROOT" in
       /mnt/[a-zA-Z]/*)
-        warn "the repository is on the Windows drive ($REPO_ROOT). Clone it inside WSL instead (for example ~/athena): Windows drives are slow from WSL and can't keep secret files private (chmod 600 has no effect there)."
+        record "repo location" warning "the repository is on the Windows drive ($REPO_ROOT). Clone it inside WSL instead (for example: cd ~ && git clone <repo-url> athena): Windows drives are slow from WSL and can't keep the generated secret files private (chmod 600 has no effect there)"
         ;;
     esac
   fi
