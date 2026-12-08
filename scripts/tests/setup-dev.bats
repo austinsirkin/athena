@@ -22,6 +22,7 @@ setup() {
   export ATHENA_OS_RELEASE_FILE="$TMP/os-release"
   export ATHENA_PROC_VERSION_FILE="$TMP/proc-version"
   export ATHENA_DOCKER_DESKTOP_EXE="$TMP/no-docker-desktop.exe"
+  export ATHENA_SYSTEMD_RUN_DIR="$TMP/run-systemd" # absent: no systemd
   # shellcheck source=../setup-dev.sh
   source "$SCRIPT"
   PREFIX="$TMP/prefix"
@@ -491,6 +492,86 @@ detail_of() {
   make_stub docker 'echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2; exit 1'
   step_docker || true
   [[ "$(detail_of docker)" == *"isn't running"* ]]
+}
+
+stopped_docker_stub() {
+  make_stub docker 'echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1'
+}
+
+@test "WSL2 without systemd: never suggests systemctl, explains service and wsl.conf" {
+  WSL=2
+  stopped_docker_stub
+  step_docker || true
+  d="$(detail_of docker)"
+  [[ "$d" == *"without systemd"* && "$d" == *"sudo service docker start"* ]]
+  [[ "$d" == *"/etc/wsl.conf"* && "$d" == *"wsl --shutdown"* ]]
+  [[ "$d" != *"run 'sudo systemctl start docker'"* ]]
+}
+
+@test "WSL2 with systemd suggests systemctl" {
+  WSL=2
+  mkdir -p "$ATHENA_SYSTEMD_RUN_DIR"
+  stopped_docker_stub
+  step_docker || true
+  [[ "$(detail_of docker)" == *"sudo systemctl start docker"* ]]
+  [[ "$(detail_of docker)" != *"service docker start"* ]]
+}
+
+@test "WSL2 with Docker Desktop's CLI says to start Docker Desktop on Windows" {
+  WSL=2
+  mkdir -p "$TMP/mnt/wsl/docker-desktop/cli-tools/usr/bin"
+  printf '#!/usr/bin/env bash\necho "Cannot connect to the Docker daemon" >&2; exit 1\n' \
+    >"$TMP/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker"
+  chmod +x "$TMP/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker"
+  ln -s "$TMP/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker" "$STUB/docker"
+  step_docker || true
+  [[ "$(detail_of docker)" == *"start Docker Desktop on Windows"* ]]
+  [[ "$(detail_of docker)" != *"systemctl"* ]]
+}
+
+@test "Linux without systemd suggests service, with systemd suggests systemctl" {
+  stopped_docker_stub
+  step_docker || true
+  [[ "$(detail_of docker)" == *"sudo service docker start"* ]]
+  RESULT_NAMES=() RESULT_STATUS=() RESULT_DETAIL=()
+  mkdir -p "$ATHENA_SYSTEMD_RUN_DIR"
+  step_docker || true
+  [[ "$(detail_of docker)" == *"sudo systemctl start docker"* ]]
+}
+
+@test "macOS with Docker stopped says to start Docker Desktop" {
+  OS=darwin DISTRO_FAMILY=macos
+  stopped_docker_stub
+  step_docker || true
+  [[ "$(detail_of docker)" == *"start Docker Desktop"* && "$(detail_of docker)" != *"systemctl"* ]]
+}
+
+@test "Docker Engine install without systemd starts it with service" {
+  WSL=2 ASSUME_YES=1 DOCKER_REPO_OS=ubuntu DOCKER_CODENAME=noble
+  curl() { local o; while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done; echo key >"$o"; }
+  gpg() { echo "fpr:::::::::$DOCKER_GPG_FINGERPRINT:"; }
+  dpkg() { echo amd64; }
+  apt_install() { :; }
+  as_root() { echo "$*" >>"$TMP/root-cmds"; [ "$1" = tee ] && cat >/dev/null; return 0; }
+  run install_docker_engine
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"/etc/wsl.conf"* ]]
+  grep -q '^service docker start$' "$TMP/root-cmds"
+  run ! grep -q systemctl "$TMP/root-cmds"
+}
+
+@test "a repository on the Windows drive is a warning in the summary, not a failure" {
+  WSL=2 REPO_ROOT=/mnt/c/users/me/repos/athena
+  preflight_warnings
+  [ "$(status_of "repo location")" = warning ]
+  [[ "$(detail_of "repo location")" == *"Clone it inside WSL"* ]]
+  [ "$(failure_count)" -eq 0 ]
+}
+
+@test "a repository inside WSL gets no warning" {
+  WSL=2 REPO_ROOT=/home/me/athena
+  preflight_warnings
+  [ "${#RESULT_NAMES[@]}" -eq 0 ]
 }
 
 @test "a Docker too old for BuildKit secrets fails" {
