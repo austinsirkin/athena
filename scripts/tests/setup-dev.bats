@@ -560,32 +560,132 @@ stopped_docker_stub() {
   run ! grep -q systemctl "$TMP/root-cmds"
 }
 
-@test "a repository on the Windows drive is a warning in the summary, not a failure" {
-  WSL=2 REPO_ROOT=/mnt/c/users/me/repos/athena
-  preflight_warnings
+@test "on WSL, a repository on the Windows drive is refused with the move command" {
+  WSL=2 REPO_ROOT=/mnt/c/users/me/repos/athena CHECK_UPDATES=0
+  run check_checkout </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Windows drive"* && "$output" == *"scripts/move-to-wsl.sh"* ]]
+}
+
+@test "--allow-windows-drive turns the refusal into a summary warning" {
+  WSL=2 REPO_ROOT=/mnt/d/athena CHECK_UPDATES=0
+  parse_args --allow-windows-drive
+  check_checkout
   [ "$(status_of "repo location")" = warning ]
-  [[ "$(detail_of "repo location")" == *"Clone it inside WSL"* ]]
   [ "$(failure_count)" -eq 0 ]
 }
 
-@test "a repository inside WSL gets no warning" {
-  WSL=2 REPO_ROOT=/home/me/athena
-  preflight_warnings
+@test "a repository inside WSL, or /mnt outside WSL, is fine" {
+  WSL=2 REPO_ROOT=/home/me/athena CHECK_UPDATES=0
+  check_checkout
+  WSL=0 REPO_ROOT=/mnt/c/athena
+  check_checkout
   [ "${#RESULT_NAMES[@]}" -eq 0 ]
 }
 
-@test "Docker on cgroup v1 fails with the WSL2 fix" {
-  WSL=2
-  make_stub docker 'case "$*" in *CgroupVersion*) echo 1 ;; *) echo 29.1.2 ;; esac'
-  step_docker || true
-  [ "$(status_of docker)" = failed ]
-  [[ "$(detail_of docker)" == *"cgroup v1"* && "$(detail_of docker)" == *"cgroup_no_v1=all"* && "$(detail_of docker)" == *".wslconfig"* ]]
+@test "a checkout behind GitHub is a summary warning" {
+  git init -q --bare "$TMP/upstream.git"
+  git clone -q "$TMP/upstream.git" "$TMP/work" 2>/dev/null
+  git -C "$TMP/work" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+  git -C "$TMP/work" push -q origin HEAD 2>/dev/null
+  git clone -q "$TMP/upstream.git" "$TMP/checkout"
+  for m in two three; do git -C "$TMP/work" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$m"; done
+  git -C "$TMP/work" push -q origin HEAD 2>/dev/null
+  REPO_ROOT="$TMP/checkout"
+  check_checkout
+  [ "$(status_of "repo version")" = warning ]
+  [[ "$(detail_of "repo version")" == *"2 commit(s) behind"* ]]
 }
 
-@test "Docker on cgroup v2 passes" {
-  make_stub docker 'case "$*" in *CgroupVersion*) echo 2 ;; *) echo 29.1.2 ;; esac'
+@test "the update check is silent when it can't tell" {
+  REPO_ROOT="$TMP"
+  check_checkout
+  [ "${#RESULT_NAMES[@]}" -eq 0 ]
+}
+
+@test "move-to-wsl copies the repository, keeps the branch and remote, skips secrets" {
+  git init -q --bare "$TMP/upstream.git"
+  git clone -q "$TMP/upstream.git" "$TMP/src" 2>/dev/null
+  mkdir -p "$TMP/src/scripts" "$TMP/src/infra/kind/.secrets"
+  cp "$BATS_TEST_DIRNAME/../move-to-wsl.sh" "$TMP/src/scripts/"
+  printf '.secrets/\n' >"$TMP/src/.gitignore"
+  echo key >"$TMP/src/infra/kind/.secrets/encryption-config.yaml"
+  git -C "$TMP/src" checkout -q -b feature
+  git -C "$TMP/src" add -A
+  git -C "$TMP/src" -c user.name=t -c user.email=t@t commit -q -m init
+  git -C "$TMP/src" push -q origin feature 2>/dev/null
+  git -C "$TMP/src" branch -q --set-upstream-to=origin/feature
+  run "$TMP/src/scripts/move-to-wsl.sh" "$TMP/home/athena"
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$TMP/home/athena" rev-parse --abbrev-ref HEAD)" = feature ]
+  [ "$(git -C "$TMP/home/athena" remote get-url origin)" = "$TMP/upstream.git" ]
+  [ ! -e "$TMP/home/athena/infra/kind/.secrets" ]
+  [[ "$output" == *"cd $TMP/home/athena && make setup && make up"* ]]
+  run "$TMP/src/scripts/move-to-wsl.sh" "$TMP/home/athena"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already exists"* ]]
+  run "$TMP/src/scripts/move-to-wsl.sh" /mnt/c/users/me/athena
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Windows drive too"* ]]
+}
+
+@test "Docker Desktop on cgroup v1 gets the .wslconfig fix, not 'use Docker Desktop'" {
+  WSL=2
+  touch "$ATHENA_DOCKER_DESKTOP_EXE"
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 1 ;; *OperatingSystem*) echo "Docker Desktop" ;; *) echo 29.10.1 ;; esac'
+  step_docker || true
+  d="$(detail_of docker)"
+  [ "$(status_of docker)" = failed ]
+  [[ "$d" == *"(Docker Desktop) uses cgroup v1"* && "$d" == *"kernelCommandLine = cgroup_no_v1=all"* && "$d" == *"wsl --shutdown"* ]]
+  [[ "$d" != *"or use Docker Desktop"* && "$d" != *"systemd=true"* ]]
+}
+
+@test "a local engine on cgroup v1 next to Docker Desktop says how to switch" {
+  WSL=2
+  touch "$ATHENA_DOCKER_DESKTOP_EXE"
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 1 ;; *OperatingSystem*) echo "Ubuntu 20.04.6 LTS" ;; *) echo 29.10.1 ;; esac'
+  step_docker || true
+  d="$(detail_of docker)"
+  [[ "$d" == *"Docker Engine installed inside this WSL distro"* && "$d" == *"sudo service docker stop"* && "$d" == *"docker context use default"* ]]
+}
+
+@test "a local engine on cgroup v1 without Docker Desktop gets the WSL fixes" {
+  WSL=2
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 1 ;; *OperatingSystem*) echo "Ubuntu 24.04 LTS" ;; *) echo 29.10.1 ;; esac'
+  step_docker || true
+  [[ "$(detail_of docker)" == *"systemd=true"* && "$(detail_of docker)" == *"cgroup_no_v1=all"* ]]
+}
+
+@test "cgroup v1 on plain Linux names the kernel option" {
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 1 ;; *) echo 29.10.1 ;; esac'
+  step_docker || true
+  [[ "$(detail_of docker)" == *"systemd.unified_cgroup_hierarchy=1"* ]]
+}
+
+@test "Docker on cgroup v2 passes and says which Docker answered" {
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 2 ;; *OperatingSystem*) echo "Docker Desktop" ;; *) echo 29.10.1 ;; esac'
   step_docker
   [ "$(status_of docker)" = ok ]
+  [ "$(detail_of docker)" = "Docker 29.10.1 (Docker Desktop)" ]
+}
+
+@test "a working local engine that hides Docker Desktop is a warning" {
+  WSL=2
+  touch "$ATHENA_DOCKER_DESKTOP_EXE"
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 2 ;; *OperatingSystem*) echo "Ubuntu 20.04.6 LTS" ;; *) echo 29.10.1 ;; esac'
+  step_docker
+  [ "$(status_of docker)" = ok ]
+  [ "$(status_of "docker engine")" = warning ]
+  [ "$(failure_count)" -eq 0 ]
+}
+
+@test "--install-docker-engine refuses when Docker Desktop is installed" {
+  WSL=2 ASSUME_YES=1 DOCKER_REPO_OS=ubuntu DOCKER_CODENAME=noble
+  touch "$ATHENA_DOCKER_DESKTOP_EXE"
+  as_root() { echo "as_root must not run" >&2; return 1; }
+  run install_docker_engine
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"WSL integration"* && "$output" != *"as_root must not run"* ]]
 }
 
 @test "a Docker too old for BuildKit secrets fails" {
@@ -655,7 +755,7 @@ stopped_docker_stub() {
   make_stub docker 'echo 29.1.2'
   make_stub dpkg-query 'echo "install ok installed"'
   make_stub make 'echo "GNU Make 4.3"'
-  run bash "$SCRIPT" --dry-run --prefix "$TMP/fresh" --skip-project-deps
+  run bash "$SCRIPT" --dry-run --prefix "$TMP/fresh" --skip-project-deps --no-update-check
   [ "$status" -eq 0 ]
   [[ "$output" == *"dry run"* ]]
   [ ! -e "$TMP/fresh" ]
@@ -669,7 +769,7 @@ stopped_docker_stub() {
   make_stub docker 'echo "Cannot connect to the Docker daemon" >&2; exit 1'
   make_stub dpkg-query 'echo "install ok installed"'
   make_stub make 'echo "GNU Make 4.3"'
-  run bash "$SCRIPT" --prefix "$TMP/fresh" --no-modify-path --skip-project-deps
+  run bash "$SCRIPT" --prefix "$TMP/fresh" --no-modify-path --skip-project-deps --no-update-check
   [ "$status" -eq 1 ]
   [[ "$output" == *"COMPONENT"* && "$output" == *"1 item(s) need attention"* ]]
 }

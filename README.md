@@ -144,9 +144,20 @@ is safe: finished steps are skipped.
 | `--no-modify-path` | Leave your shell start-up files alone |
 | `--force` | Install the pinned versions even if suitable ones are already installed |
 
-On WSL2, clone the repository inside Linux (for example `~/athena`), not under
-`/mnt/c`: Windows drives are slow from WSL and can't keep the generated secret
-files private. The script warns if it finds the repository there.
+On WSL2, the repository must live inside Linux (for example `~/athena`), not
+under `/mnt/c`: Windows drives are slow from WSL, Docker mounts from there are
+unreliable, and they can't keep the generated secret files private. Both
+`make setup` and `make up` refuse to run from there; `scripts/move-to-wsl.sh`
+(or `make move-to-wsl`) copies the repository to `~/athena` on the same branch
+without needing a GitHub sign-in, and `make setup` offers to run it for you.
+Both also warn when the checkout is behind GitHub, so fixes aren't missed.
+
+The Docker check says which Docker answered. On WSL2 that's either Docker
+Desktop or a Docker Engine installed inside the distro. Each gets its own fix:
+for cgroup v1 under Docker Desktop, the `.wslconfig` kernel option and
+`wsl --shutdown`; for a local engine that hides Docker Desktop, how to stop it
+and switch back. `--install-docker-engine` refuses when Docker Desktop is
+installed.
 
 To upgrade a tool, change its version at the top of `scripts/setup-dev.sh`
 and replace its four checksums with the ones from that release's checksum
@@ -171,16 +182,19 @@ on Linux: copy it to `/usr/local/share/ca-certificates/athena.crt` and run
 `sudo update-ca-certificates`).
 
 Before creating the cluster, `make up` checks that this machine can run it
-(`make preflight` runs only the checks): Docker is running and uses cgroup v2
-(current Kubernetes refuses cgroup v1), on WSL2 the repository is not on the
-Windows drive, and it warns about low inotify limits, less than 4 GiB of
-memory for Docker, or something already on port 443. If creating the cluster
+(`make preflight` runs only the checks): Docker is running, uses cgroup v2
+(current Kubernetes refuses cgroup v1) and has at least 4 GiB of memory and 2
+CPUs, and on WSL2 the repository is not on the Windows drive. It warns about
+low inotify limits, something already on port 443, or a checkout behind
+GitHub. If creating the cluster
 still fails, it hides kubeadm's stack trace and says in plain words what
 went wrong and what to do (the encryption key can't be read, too many open
 files, out of memory or disk, etcd too slow, the API server can't reach etcd,
 the kubelet never started it), followed by the error lines that show it. The
 full logs go to `.kind-logs/`, and the half-created cluster is removed so
-`make up` can simply be run again.
+`make up` can simply be run again. It then starts kind's plain default
+cluster for a moment: if that works, the problem is in Athena's settings; if
+it fails too, Docker on this machine can't run Kubernetes yet.
 
 Port 443 on 127.0.0.1 must be free. To use another port, change `hostPort` in
 `infra/kind/cluster.yaml` before creating the cluster.
@@ -444,7 +458,7 @@ cloud storage.
 | Front end | `make test-frontend` | TypeScript type-check and Vitest: API client success and every failure mode, App rendering when the API is up or down |
 | Infrastructure | `make test-infra` | Backups: encrypted (no `PGDMP` header or plaintext marker in the file), checksum matches, decrypts only with the right key, full backup → drop → restore round trip, retention, the backup role cannot write, and bad configuration or a rejected login leaves no file behind. Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
 | End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published. Then forces a certificate renewal and checks the app and database serve the new certificates with no pod restarted, and backs up, drops a table, restores it and checks the data came back |
-| Shell scripts | `make test-scripts` | 89 bats tests. `scripts/kind-cluster.sh`: the preflight (cgroup v1 on WSL2 and Linux, repository on a Windows drive and its override, Docker down, low limits as warnings); a failed create hides kubeadm's stack trace, names each known cause from the node's logs (unreadable encryption key, inotify, memory kill, disk full, slow etcd, etcd unreachable, API server never started) or shows the API server's own last error, saves the logs and cleans up. `scripts/setup-dev.sh`, with `uname`, `curl`, `docker`, `apt` and Homebrew stubbed: OS, distribution, WSL2/WSL1 and CPU detection; refusals for Git Bash, WSL1 and unknown systems; checksum mismatch, failed and unpinned downloads leave nothing behind; a suitable installed tool is kept, an old one replaced, a wrong version after install is an error; missing packages, no `sudo`, no Homebrew, old macOS make; the `PATH` block is written once and replaced in place; every Docker state (missing on WSL2 with and without Docker Desktop, no permission, too old, daemon stopped with the right fix for Docker Desktop, WSL2 with or without systemd, Linux and macOS); a repository under `/mnt/c` is flagged; usage errors and whole dry and real runs |
+| Shell scripts | `make test-scripts` | 105 bats tests. Checkout checks: a repository on a Windows drive is refused on WSL, `move-to-wsl.sh` copies it keeping branch and remote and leaving secrets behind, a checkout behind GitHub is flagged. Docker: which engine answered (Docker Desktop or one inside WSL) decides the cgroup v1 fix, a local engine hiding Docker Desktop is flagged, too little memory or CPU stops `make up`, the automatic plain-kind probe after a failure. `scripts/kind-cluster.sh`: the preflight (cgroup v1 on WSL2 and Linux, repository on a Windows drive and its override, Docker down, low limits as warnings); a failed create hides kubeadm's stack trace, names each known cause from the node's logs (unreadable encryption key, inotify, memory kill, disk full, slow etcd, etcd unreachable, API server never started) or shows the API server's own last error, saves the logs and cleans up. `scripts/setup-dev.sh`, with `uname`, `curl`, `docker`, `apt` and Homebrew stubbed: OS, distribution, WSL2/WSL1 and CPU detection; refusals for Git Bash, WSL1 and unknown systems; checksum mismatch, failed and unpinned downloads leave nothing behind; a suitable installed tool is kept, an old one replaced, a wrong version after install is an error; missing packages, no `sudo`, no Homebrew, old macOS make; the `PATH` block is written once and replaced in place; every Docker state (missing on WSL2 with and without Docker Desktop, no permission, too old, daemon stopped with the right fix for Docker Desktop, WSL2 with or without systemd, Linux and macOS); a repository under `/mnt/c` is flagged; usage errors and whole dry and real runs |
 | Lint | `make lint` | Ruff, and ShellCheck on every shell script and the bats tests |
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request,
