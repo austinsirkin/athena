@@ -81,7 +81,7 @@ jobs:
         run: make e2e-browser
       - name: Upload browser screenshots
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-browser-screenshots
           path: .e2e/screenshots
