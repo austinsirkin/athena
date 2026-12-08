@@ -42,8 +42,9 @@ extension_count() {
 
 @test "subjects and names are right" {
   bash "$SCRIPT" "$TMP/tls" >/dev/null
-  [[ "$(openssl x509 -in "$TMP/tls/db-client.crt" -noout -subject)" == *"CN = athena_app"* ]]
-  [[ "$(openssl x509 -in "$TMP/tls/db-backup.crt" -noout -subject)" == *"CN = athena_backup"* ]]
+  # OpenSSL versions differ in spacing ("CN = x" or "CN=x"); RFC 2253 doesn't.
+  [[ "$(openssl x509 -in "$TMP/tls/db-client.crt" -noout -subject -nameopt RFC2253)" == *"CN=athena_app,"* ]]
+  [[ "$(openssl x509 -in "$TMP/tls/db-backup.crt" -noout -subject -nameopt RFC2253)" == *"CN=athena_backup,"* ]]
   [[ "$(openssl x509 -in "$TMP/tls/app.crt" -noout -text)" == *"IP Address:127.0.0.1"* ]]
   [[ "$(openssl x509 -in "$TMP/tls/db.crt" -noout -text)" == *"DNS:athena-db.athena.svc.cluster.local"* ]]
 }
