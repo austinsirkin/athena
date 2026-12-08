@@ -1,3 +1,5 @@
+"""WSGI entry point (Gunicorn serves ``athena.wsgi:application``)."""
+
 import os
 
 from django.core.wsgi import get_wsgi_application

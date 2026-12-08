@@ -1,3 +1,5 @@
+"""Django app config: Projects, membership and each project's required review workflow."""
+
 from django.apps import AppConfig
 
 

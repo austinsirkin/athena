@@ -46,7 +46,7 @@ In the containers the app is built into the `athena_app` image and served at
 | `/` | signed in | Dashboard: your 10 most recently updated cases |
 | `/cases` | signed in | The 25 most recently updated cases until you search; then search by any combination of text or id, project, tag and assignee |
 | `/cases/new` | Creator+ | Create a case: title, description, project, assignee, tags, review step, custom fields |
-| `/cases/:id` | signed in | Case page with tags, custom fields, who/when created and updated, and the full change history |
+| `/cases/:id` | signed in | Case page with its review status and next move, tags, custom fields, who/when created and updated, and the full change history |
 | `/cases/:id/edit` | Creator+ | Update every field except the id; Admins also see Delete on the case page |
 | `/projects`, `/projects/:id` | signed in | Project list and project page: members, tags, fields, its review workflow, and its cases as a swim-lane board; Creators and Admins add existing cases and move cards between steps |
 | `/projects/new`, `/projects/:id/edit` | Admin | Create and edit projects, including the required review workflow (the type of record its cases are); Admins manage members on the project page |
@@ -216,14 +216,14 @@ and rows wrap.
 
 ## Tests
 
-`npm test` runs about 190 Vitest tests:
+`npm test` runs about 250 Vitest tests:
 
 | Area | Covers |
 |---|---|
 | HTTP client | URL building, cookies, CSRF fetch and header, every status code mapping, non-JSON errors, network failures, aborts, invalid JSON, schema mismatches, decimal strings, multipart uploads, project tags after create |
-| Mock API | The backend rules it mirrors: first Admin, duplicate email, uniform sign-in failures, role checks per action, stale versions, no-op saves, audit diffs, deletion log, control-character stripping, exclusive and restricted tags, required and typed fields, search ranking and odd input, last Admin, PII visibility, self-service limits, avatars, projects, tags, fields |
+| Mock API | The backend rules it mirrors: first Admin, duplicate email, uniform sign-in failures, role checks per action, stale versions, no-op saves, audit diffs, deletion log, control-character stripping, exclusive and restricted tags, the review order and Admin-only steps, required and typed fields, search ranking and odd input, last Admin, PII visibility, self-service limits, avatars, projects, tags, fields |
 | Validation and helpers | Email, password and name rules including injection-style input, roles, safe redirects, formatting, custom-field coercion, tag contrast |
-| Pages | Sign-in (redirect back, validation, server errors, throttling, network, off-site next), sign-up (first Admin, every validation, taken email), navigation by role, Create case visibility, avatar menu, logo, project switcher, live search (results, id, keyboard, debounce and abort, stale answers, errors), dashboard (10 newest, empty, retry, expired session), full case create, read, update and delete, stale-version conflict, server field errors, failed delete, not found, XSS, Permissions (20 newest, role change with re-check, demoted actor, last Admin, search, access, retry), tags and review steps, custom fields, profiles, admin user editing, avatars, projects and membership |
+| Pages | Sign-in (redirect back, validation, server errors, throttling, network, off-site next), sign-up (first Admin, every validation, taken email), navigation by role, Create case visibility, avatar menu, logo, no project switcher in the top bar, live search (results, id, keyboard, debounce and abort, stale answers, errors), dashboard (10 newest, empty, retry, expired session), full case create, read, update and delete, stale-version conflict, server field errors, failed delete, not found, XSS, Permissions (20 newest, role change with re-check, demoted actor, last Admin, search, access, retry), tags and review steps (including Needs Admin per step), the review status panel, the project board (lanes, drag and drop, Move to, rollback on refusal), adding cases from the project page, custom fields (including confirming removal of a used field), profiles, admin user editing, avatars, projects and membership |
 
 Page tests render the real routes against `MockApi`, so they exercise the
 same code paths the browser does.
@@ -233,6 +233,9 @@ whole app against the real API and database: sign-up as first Admin, a wrong
 password, review workflow and steps, custom fields, a project, creating cases
 with tags and fields, the dashboard, live search by text and id prefix,
 updating a case to the next review step, an edit conflict from a second tab,
+the swim-lane board (dragging, the Move to menu, a skipped step refused), the
+case page's review status and Admin approval, confirming removal of a used
+custom field,
 a second user signing up as Reader and being promoted, the last-Admin guard,
 profile and icon upload, deleting a case, and sign-out. `make e2e-browser`
 runs it against the kind cluster at https://127.0.0.1 (CI does this on every

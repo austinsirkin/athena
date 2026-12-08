@@ -1,3 +1,5 @@
+"""Django app config: users, roles, sign-in and avatars."""
+
 from django.apps import AppConfig
 
 

@@ -1,3 +1,5 @@
+"""ASGI entry point (not used by the deployment; kept for Django tooling)."""
+
 import os
 
 from django.core.asgi import get_asgi_application

@@ -1,7 +1,7 @@
 # Athena data model
 
 This document describes the database schema and the service layer that the
-API (stage 3) calls. Everything here runs on PostgreSQL; the tests in each
+API calls. Everything here runs on PostgreSQL; the tests in each
 app's `tests/` folder run against a real PostgreSQL database.
 
 ## Contents
@@ -80,6 +80,8 @@ PostgreSQL trigger rejects any `UPDATE` that tries.
 | Read cases, users, projects, tags | ✓ | ✓ | ✓ |
 | Create and update cases, set case custom fields | | ✓ | ✓ |
 | Create plain tags and apply them to cases | | ✓ | ✓ |
+| Move cases forward one review step, or back | | ✓ | ✓ |
+| Approve (move into the last step), reopen, enter steps marked "Needs Admin" | | | ✓ |
 | Delete cases | | | ✓ |
 | Edit any user (except public id), change roles, deactivate | | | ✓ |
 | Create and edit projects, membership | | | ✓ |
@@ -107,9 +109,10 @@ PostgreSQL trigger rejects any `UPDATE` that tries.
   the entity version after the change and a field-level diff
   (`{"title": {"from": "...", "to": "..."}}`). The diff is encrypted because
   user changes contain PII.
-- `update_case` and `update_project` accept `expected_version`. Pass the
-  version the editor loaded; if someone else saved in between, the service
-  raises `Conflict` instead of silently overwriting.
+- `update_case` and `update_project` accept `expected_version` (the API
+  requires it on every `PATCH`). Pass the version the editor loaded; if
+  someone else saved in between, the service raises `Conflict` instead of
+  silently overwriting. Projects carry a `version` too; users do not yet.
 - Deleting a case removes the case, its tags and its custom field values,
   writes `CaseDeletionLog` (case id, the deleting user and their public id,
   timestamp) and an `AuditEvent`. The case's history stays readable through
@@ -333,10 +336,11 @@ Messages are safe to show to users. Every error has a stable `code`.
 |---|---|
 | Sign-up and login | `accounts.services.registration.register_user`, `accounts.services.lockout`; Django's `authenticate(username=email, password=...)` works (lookup by blind index) |
 | Users | `accounts.services.profile.update_user / edit_user`, `roles.change_role`, `avatars.set_avatar / remove_avatar / get_avatar`, `queries.get_user / recent_users / search_users / find_user_by_email` |
-| Cases | `cases.services.create_case / update_case / edit_case / delete_case / deletion_log / get_case / case_detail / case_history`, `cases.queries.search_cases / recent_cases_for_user / current_cases_for_user` |
-| Projects | `projects.services.create_project / update_project / edit_project / delete_project / add_member / remove_member / get_project / search_projects / projects_for_user` |
-| Tags | `tagging.services.create_category / update_category / list_categories / create_tag / update_tag / apply_tag / remove_tag / set_tags / tags_for / search_tags` |
-| Custom fields | `attributes.services.define_attribute / update_definition / definitions_for / set_attributes / read_values` |
+| Cases | `cases.services.create_case / update_case / edit_case / delete_case / deletion_log / get_case / case_detail / case_history`, `cases.queries.search_cases / recent_cases_for_user / current_cases_for_user / latest_cases` |
+| Review | `cases.workflow.move_case_to_step`, `cases.review.enforce_review_order / review_status`, `cases.board.project_board` |
+| Projects | `projects.services.create_project / update_project / edit_project / delete_project / add_member / remove_member / get_project / search_projects / projects_for_user`, `projects.workflows.resolve_workflow / steps` |
+| Tags | `tagging.services.create_category / update_category / list_categories / create_tag / update_tag / apply_tag / remove_tag / set_tags / tags_for / search_tags`, `tagging.rules.register` (step-change rules) |
+| Custom fields | `attributes.services.define_attribute / update_definition / definitions_for / set_attributes / read_values / field_usage / remove_definition` |
 | History | `audit.services.history(entity_type, public_id)` |
 
 Each function does one thing and takes plain arguments (public ids, dicts),

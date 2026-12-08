@@ -73,18 +73,26 @@ configuration, certificates and backups.
 - **Review workflows.** An Admin names a workflow and its ordered steps
   ("Triage", "Clinical review", "Approved"). Every project must use one; a
   case is at exactly one step at a time, and the database enforces it.
+- **Review order and approval.** A case starts at the first step and moves
+  forward one step at a time, so it cannot be completed without passing
+  every review step. The last step is the approval: only an Admin can move a
+  case into it or reopen it. Admins also choose which other steps need an
+  Admin. The rules apply however the step is changed (board, case form, API).
 - **Project boards.** A project's cases appear as swim lanes, one per step.
   Creators and Admins drag a card to change its step, with permission checks,
   history and stale-edit protection.
-- **Status and history.** The case page shows the current step, tags and
-  fields, and an append-only history of every change and who made it.
+- **Status and history.** The case page shows where the case is in its
+  review (current step, what comes next, whether it waits for an Admin, or
+  complete) with a button for the next move, plus tags, fields, and an
+  append-only history of every change and who made it.
 - **Search.** Live search over case titles, descriptions and ids, and over
   people by part of their name while names stay encrypted at rest.
 - **Roles.** Reader (read), Creator (create and update cases), Admin
   (everything else, including deletes, roles and configuration). Admins can
   edit every field of cases, users and projects except the public id.
-- **Safe concurrent editing.** Saving a case someone else changed in the
-  meantime is refused with a clear message instead of silently overwriting.
+- **Safe concurrent editing.** Every edit carries the version it was based
+  on; saving a case or project someone else changed in the meantime is
+  refused with a clear message instead of silently overwriting.
 - **Security.** HTTPS only, mutual TLS between app and database, field-level
   encryption of personal data, encrypted backups, locked-down pods
   ([docs/security.md](docs/security.md)).
@@ -94,7 +102,9 @@ configuration, certificates and backups.
 1. Open <https://127.0.0.1/> and choose **Create an account**. The first
    account becomes the Admin; later sign-ups start as Readers.
 2. Under **Tags & review steps**, create a workflow (for example "Review")
-   and add its steps in order. Add free tags such as "Urgent" if you want them.
+   and add its steps in order. Tick **Needs Admin** on any step only Admins
+   may move cases into (the last step always needs one). Add free tags such
+   as "Urgent" if you want them.
 3. Under **Custom fields**, add any extra case fields (text, number, date,
    choice, and so on). **Remove** deletes a field nobody has filled in. For a
    field records use, it first says how many records hold a value and asks
@@ -104,9 +114,10 @@ configuration, certificates and backups.
    of record its cases are), then **Create case here**
    (or **Add existing cases** to file cases you already have). Pick the
    assignee, the first review step, tags and custom field values.
-5. On the project page, drag the case's card to the next step's lane, or open
-   the case and choose **Update case**. The history at the bottom of the case
-   page records each change.
+5. On the project page, drag the case's card to the next step's lane (or use
+   its **Move to** menu), or open the case and use the button under **Review
+   status**. Cases move one step at a time; an Admin approves the last step.
+   The history at the bottom of the case page records each change.
 6. Under **Permissions** (account menu), promote other people to Creator or
    Admin. The last Admin cannot be demoted.
 
@@ -160,8 +171,13 @@ served at `GET /api/v1/schema`.
    PostgreSQL 18 on a persistent volume, nightly age-encrypted backups
 ```
 
-The API is a thin layer: each view calls one service function, which does
-validation, permission checks, locking, auditing and the transaction. Docker
+The backend is a modular monolith: one Django service split into modules
+(`accounts`, `audit`, `tagging`, `attributes`, `projects`, `cases`) that
+call each other only through service functions, with the boundaries
+enforced by a test. The API is a thin layer: each view calls one service
+function, which does validation, permission checks, locking, auditing and
+the transaction. [docs/developer-guide.md](docs/developer-guide.md) is the
+short read for a new developer. Docker
 image names use underscores as requested; Kubernetes names cannot, so the
 cluster objects are `athena-app` and `athena-db`.
 [docs/architecture.md](docs/architecture.md) has the full deployment, the
@@ -205,18 +221,25 @@ checks.
 - **Django 5.2.17** is pinned as the specification requires. Later 5.2.x patch
   releases exist and should be adopted when allowed.
 
+- **Modular monolith, not separate services.** Moving a case updates the
+  case, its step and its history in one database transaction; separate
+  services would lose that guarantee. The module boundaries are enforced so
+  a module can be split out later.
+- **The last step is the approval.** Completion means reaching a workflow's
+  last step, which only an Admin can do, and only from the step before it.
 - **Creator can create.** The brief describes Creator as "read and update";
   the UI specification shows case creation for Creators, so Creators create
   and update and only Admins delete.
 
 ## Unfinished work
 
-- **Completing the review workflow.** Review steps exist and are enforced one
-  at a time per case, but there are no transition rules yet (any step can
-  follow any other), and nothing yet blocks marking a case complete before it
-  has been reviewed and approved. Both fit as service functions that inspect
-  the case's workflow tag; every board move already goes through one such
-  function (see [docs/data-model.md](docs/data-model.md#tags-and-workflows)).
+- **Four-eyes approval.** Any Admin can approve, including the person who
+  created the case or moved it to review. A rule requiring a different
+  approver plugs into the same hook as the review order
+  ([docs/data-model.md](docs/data-model.md#review-order-casesreview)).
+- **Archived projects** stop board moves but their cases can still be edited;
+  whether archived should mean read-only is an open decision.
+- **User edits have no version check**, unlike cases and projects.
 - Email verification, password reset and password change (need an email
   service), and multi-factor sign-in.
 - Paging beyond the API's list limits (50 cases per search).
@@ -237,8 +260,10 @@ checks.
 | [docs/setup.md](docs/setup.md) | Prerequisites, the setup script, pre-flight checks, developing without the cluster |
 | [docs/operations.md](docs/operations.md) | Everyday commands, configuration and environment variables, certificates, backups, scaling |
 | [docs/security.md](docs/security.md) | Network isolation, sign-in protection, encryption in transit and at rest, key rotation |
+| [docs/developer-guide.md](docs/developer-guide.md) | Start here to change the code: module layers, how a request travels, conventions, adding a feature |
 | [docs/architecture.md](docs/architecture.md) | Deployment, repository layout, extending the platform |
 | [docs/data-model.md](docs/data-model.md) | Schema, roles, tags and review steps, custom fields, PII encryption, search, history |
-| [docs/api.md](docs/api.md) | Every endpoint, sign-in design, errors, concurrency |
+| [docs/api.md](docs/api.md) | Every endpoint, sign-in design, errors, review order, concurrency |
 | [docs/frontend.md](docs/frontend.md) | Pages, design, API client, accessibility. Screenshots in [docs/screenshots](docs/screenshots) |
 | [docs/testing.md](docs/testing.md) | What every test suite checks, and CI |
+| [docs/evaluation.md](docs/evaluation.md) | Review of functionality, security, performance and scalability, with open items |

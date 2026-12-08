@@ -45,15 +45,19 @@ backend/                 Django project
   athena/settings/       base (env-driven, secure defaults), production, development, test
   athena/config/         small pure helpers: env parsing, database config
   core/                  shared: ids, errors, text cleaning, field encryption, SQL triggers,
-                         health checks, SPA shell, wait_for_db / reencrypt_pii /
-                         rebuild_blind_indexes commands
-  accounts/              users, roles, avatars, sign-up (first user becomes Admin)
-  cases/                 cases, case search and dashboard, deletion log
-  projects/              projects and membership
-  tagging/               tag categories (incl. exclusive workflow steps) and tags
+                         entity registry, health checks, SPA shell, wait_for_db /
+                         reencrypt_pii commands; tests/test_boundaries.py (module layers)
+  accounts/              users, roles, avatars, sign-up (first user becomes Admin),
+                         rebuild_blind_indexes command
+  cases/                 cases, search and dashboard, review order (review.py), board
+                         moves (workflow.py), project board (board.py), deletion log
+  projects/              projects, membership, their required review workflow
+  tagging/               tag categories (incl. exclusive workflow steps), tags, and the
+                         step-change rule hook (rules.py)
   attributes/            Admin-defined custom fields (EAV)
   audit/                 append-only change history
-  api/                   REST API: views, serializers, permissions, error shape, OpenAPI
+  api/                   REST API (the only DRF code): views, serializers, presenters,
+                         permissions, error shape, OpenAPI
   requirements/          hash-locked exports of uv.lock (prod, dev)
   gunicorn.conf.py
 frontend/                React + TypeScript (Vite, Vitest); e2e/ holds the browser run
@@ -72,8 +76,11 @@ Makefile                 entry point for everything
 
 ## Extending the platform
 
+- **Code** follows the module layers in
+  [developer-guide.md](developer-guide.md), which also lists the steps for
+  adding a feature.
 - **Models and migrations** go in new Django apps under `backend/` (add them
-  to `INSTALLED_APPS`). The migration Job applies them on deploy, and new
+  to `INSTALLED_APPS` and to the layer map in `core/tests/test_boundaries.py`). The migration Job applies them on deploy, and new
   app pods stay out of rotation until it finishes.
 - **Search.** `pg_trgm`, `btree_gin` and `citext` are installed in every
   database, including the test database. They are trusted extensions, so

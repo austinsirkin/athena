@@ -46,15 +46,19 @@ export async function seedDemo(api: MockApi): Promise<void> {
   await api.addMember(cardio.id, creator.id);
   await api.addMember(onc.id, creator.id);
 
-  const samples: [string, string, string, string[], string][] = [
-    ["Warfarin dosing review", "CYP2C9/VKORC1 result needs a dosing recommendation.", cardio.id, [stepTags[1]!.id, urgent.id], "High"],
-    ["Clopidogrel response check", "CYP2C19 poor metaboliser flagged by the lab.", cardio.id, [stepTags[0]!.id], "Medium"],
-    ["Statin myopathy risk", "SLCO1B1 variant; review current statin.", cardio.id, [stepTags[2]!.id], "Low"],
-    ["BRCA panel interpretation", "Germline panel returned a variant of uncertain significance.", onc.id, [stepTags[0]!.id, followUp.id], "High"],
-    ["DPYD before fluoropyrimidine", "Confirm DPYD status before chemotherapy starts.", onc.id, [stepTags[1]!.id], "High"],
+  // [title, description, project, step index, other tags, priority]. Cases
+  // follow the review order like real ones: created at the first step, then
+  // moved forward one step at a time (the Admin approves the last step).
+  const samples: [string, string, string, number, string[], string][] = [
+    ["Warfarin dosing review", "CYP2C9/VKORC1 result needs a dosing recommendation.", cardio.id, 1, [urgent.id], "High"],
+    ["Clopidogrel response check", "CYP2C19 poor metaboliser flagged by the lab.", cardio.id, 0, [], "Medium"],
+    ["Statin myopathy risk", "SLCO1B1 variant; review current statin.", cardio.id, 2, [], "Low"],
+    ["BRCA panel interpretation", "Germline panel returned a variant of uncertain significance.", onc.id, 0, [followUp.id], "High"],
+    ["DPYD before fluoropyrimidine", "Confirm DPYD status before chemotherapy starts.", onc.id, 1, [], "High"],
   ];
-  for (const [title, description, project, tags, priority] of samples) {
-    await api.createCase({ title, description, project, assignee: admin.id, tags, attributes: { priority } });
+  for (const [title, description, project, stepIndex, tags, priority] of samples) {
+    let c = await api.createCase({ title, description, project, assignee: admin.id, tags: [stepTags[0]!.id, ...tags], attributes: { priority } });
+    for (const step of stepTags.slice(1, stepIndex + 1)) c = await api.moveCase(c.id, step.id, c.version);
   }
   await api.logout();
 }

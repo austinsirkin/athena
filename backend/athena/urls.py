@@ -1,6 +1,6 @@
 """Root URL configuration.
 
-``/api/`` is reserved for the REST API (stage 3), ``/admin/`` for Django
+``/api/`` is reserved for the REST API (see ``core.api_urls``), ``/admin/`` for Django
 admin, health probes live at ``/healthz`` and ``/readyz``, and every other
 path falls through to the React single-page app.
 """

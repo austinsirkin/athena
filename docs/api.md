@@ -6,6 +6,7 @@ service function with the signed-in user, and renders the result. Services do
 validation, permission checks, locking, auditing and transactions.
 
 - Base path: `/api/v1/`
+- `GET /api/v1/meta` (no sign-in): the app's name and version.
 - Schema: [openapi.json](openapi.json), also served at `GET /api/v1/schema`.
   `make openapi` regenerates it; `make lint` fails if it is out of date.
 - Bodies: JSON only (`application/json`), except icon uploads
@@ -100,7 +101,7 @@ create-case button for Creator and above; the API follows the UI spec
 | `GET cases?q=&tag=&tag=&project=&assignee=&created_by=&limit=` | signed in | Search as you type: exact id, id prefix, or text in title, description or text custom fields; filters combine; tags must all match |
 | `GET cases/recent` | signed in | Dashboard: my 10 most recently updated cases (created by or assigned to me) |
 | `GET cases/latest?limit=` | signed in | Cases page before a search: everyone's most recently updated cases (default 25, at most 100) |
-| `POST cases` | Creator+ | Create, with optional `project`, `assignee`, `tags`, `attributes` |
+| `POST cases` | Creator+ | Create, with optional `project`, `assignee`, `tags`, `attributes`; a review step in `tags` must be its workflow's first step |
 | `GET cases/{id}` | signed in | Case with tags, custom fields, `permissions` and `review` (its workflow, current step, next step, `complete`, `next_needs_admin`, and `can_advance` for the viewer; null outside projects) |
 | `PATCH cases/{id}` | Creator+ | Any of `title`, `description`, `project`, `assignee`, `attributes`, `tags` (complete set); `expected_version` is required |
 | `DELETE cases/{id}?expected_version=` | Admin | Delete; logged in the deletion log, history kept |
@@ -212,9 +213,9 @@ tags is one transaction: if any part fails, nothing is saved.
 ## Code layout
 
 ```
-backend/api/
+backend/api/            the only module that uses DRF (enforced by core/tests/test_boundaries.py)
   urls.py            routes
-  views/             one module per resource; each view calls one service
+  views/             one module per resource (plus meta.py); each view calls one service
   serializers.py     request checks and response shapes (also the OpenAPI schema)
   presenters.py      domain objects -> JSON dicts, bulk loaders (no N+1 queries)
   permissions.py     ActiveUser / CreatorOrAbove / AdminOnly / CsrfProtected
@@ -244,6 +245,6 @@ transaction.
   write; swap `CACHES` for Redis at higher traffic.
 - **Custom number values are strings** so no precision is lost in JavaScript.
 - **Case search needs a query or a filter**; an empty search returns nothing
-  rather than every case.
+  rather than every case (`GET cases/latest` lists the newest instead).
 - **Case history is readable by every signed-in user**; user history (which
   contains PII) is Admin-only.
