@@ -15,10 +15,12 @@ setup() {
   export ATHENA_INOTIFY_DIR="$TMP/inotify"
   export ATHENA_REPO_ROOT="$TMP/home/athena"
   export KIND_LOG_DIR="$TMP/logs"
+  export ATHENA_NO_UPDATE_CHECK=1 ATHENA_SKIP_PROBE=1
+  export ATHENA_DOCKER_DESKTOP_EXE="$TMP/Docker Desktop.exe"
   echo "Linux version 6.8.0-45-generic" >"$ATHENA_PROC_VERSION_FILE"
   echo 8192 >"$TMP/inotify/max_user_instances"
   echo 1048576 >"$TMP/inotify/max_user_watches"
-  export CGROUP=2 MEM=8589934592
+  export CGROUP=2 MEM=8589934592 CPUS=8
   healthy_docker
   # shellcheck source=../kind-cluster.sh
   source "$SCRIPT"
@@ -38,6 +40,8 @@ healthy_docker() {
   make_stub docker 'case "$*" in
     *CgroupVersion*) echo "$CGROUP" ;;
     *MemTotal*) echo "$MEM" ;;
+    *NCPU*) echo "$CPUS" ;;
+    *OperatingSystem*) echo "${DOCKER_OS:-Docker Desktop}" ;;
     *ServerVersion*) echo 29.1.2 ;;
     "inspect "*) exit "${NODE_MISSING:-0}" ;;
     *"--name kube-apiserver"*) [ -n "$API_LOG$API_STATE" ] && echo api ;;
@@ -55,6 +59,7 @@ failing_kind() {
   make_stub kind 'echo "$*" >>"'"$TMP"'/kind-calls"
     case "$1" in
       create)
+        case "$*" in *athena-probe*) exit "${PROBE_RC:-0}" ;; esac
         echo "Creating cluster \"athena\" ..."
         echo " ✓ Preparing nodes"
         echo "I1208 04:54:14.138303     228 round_trippers.go:632] \"Response\" verb=\"POST\""
@@ -79,12 +84,22 @@ diagnosis() {
   [[ "$output" == *"Docker 29.1.2 is running"* && "$output" == *"cgroup v2"* ]]
 }
 
-@test "cgroup v1 on WSL is a problem with the .wslconfig fix" {
+@test "Docker Desktop on cgroup v1 under WSL gets the .wslconfig fix" {
   echo "Linux version 6.6.87.2-microsoft-standard-WSL2" >"$ATHENA_PROC_VERSION_FILE"
   CGROUP=1
   run preflight
   [ "$status" -eq 1 ]
-  [[ "$output" == *"cgroup v1"* && "$output" == *"kernelCommandLine = cgroup_no_v1=all"* && "$output" == *"systemd=true"* ]]
+  [[ "$output" == *"(Docker Desktop) uses cgroup v1"* && "$output" == *"kernelCommandLine = cgroup_no_v1=all"* ]]
+  [[ "$output" != *"systemd=true"* ]]
+}
+
+@test "a local engine hiding Docker Desktop is a warning" {
+  echo "Linux version 6.6.87.2-microsoft-standard-WSL2" >"$ATHENA_PROC_VERSION_FILE"
+  touch "$ATHENA_DOCKER_DESKTOP_EXE"
+  export DOCKER_OS="Ubuntu 20.04.6 LTS"
+  run preflight
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"talking to a separate Docker Engine"* ]]
 }
 
 @test "cgroup v1 on plain Linux names the kernel option" {
@@ -99,7 +114,7 @@ diagnosis() {
   REPO_ROOT=/mnt/c/users/me/repos/athena
   run preflight
   [ "$status" -eq 1 ]
-  [[ "$output" == *"Windows drive"* && "$output" == *"git clone"* ]]
+  [[ "$output" == *"Windows drive"* && "$output" == *"scripts/move-to-wsl.sh"* ]]
 }
 
 @test "ATHENA_ALLOW_WINDOWS_DRIVE=1 turns that into a warning" {
@@ -123,13 +138,45 @@ diagnosis() {
   [[ "$output" == *"Docker isn't running"* && "$output" != *"cgroup"* ]]
 }
 
-@test "low inotify limits and little memory are warnings, not failures" {
+@test "low inotify limits are a warning with the sysctl fix" {
   echo 128 >"$TMP/inotify/max_user_instances"
-  MEM=2147483648
   run preflight
   [ "$status" -eq 0 ]
   [[ "$output" == *"inotify limits are low"* && "$output" == *"sysctl fs.inotify.max_user_instances=512"* ]]
-  [[ "$output" == *"2048 MiB"* ]]
+}
+
+@test "less than 4 GiB of memory for Docker stops the preflight" {
+  MEM=2147483648
+  run preflight
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"only 2048 MiB"* && "$output" == *"Settings > Resources > Memory"* && "$output" == *"memory=6GB"* ]]
+}
+
+@test "a single CPU for Docker stops the preflight" {
+  CPUS=1
+  run preflight
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"only 1 CPU"* ]]
+}
+
+@test "a checkout behind GitHub is a warning that says to git pull" {
+  git init -q --bare "$TMP/upstream.git"
+  git clone -q "$TMP/upstream.git" "$TMP/work" 2>/dev/null
+  git -C "$TMP/work" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+  git -C "$TMP/work" push -q origin HEAD 2>/dev/null
+  git clone -q "$TMP/upstream.git" "$TMP/checkout"
+  git -C "$TMP/work" -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
+  git -C "$TMP/work" push -q origin HEAD 2>/dev/null
+  REPO_ROOT="$TMP/checkout" ATHENA_NO_UPDATE_CHECK=0
+  run preflight
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 commit(s) behind GitHub"* && "$output" == *"git pull"* ]]
+}
+
+@test "an up-to-date or offline checkout gets no update warning" {
+  ATHENA_NO_UPDATE_CHECK=0
+  run preflight
+  [[ "$output" != *"behind GitHub"* ]]
 }
 
 @test "a failed create hides kubeadm's stack trace, saves everything and cleans up" {
@@ -194,6 +241,23 @@ diagnosis() {
   KUBELET_LOG="E1208 kubelet.go:1612] Failed to start ContainerManager"
   diagnosis
   [[ "$output" == *"the kubelet never started the API server"* && "$output" == *"Failed to start ContainerManager"* ]]
+}
+
+@test "after a failure, a working plain kind cluster points at Athena's settings" {
+  API_STATE="CONTAINER_EXITED 1" API_LOG="E1208 x"
+  export ATHENA_SKIP_PROBE=0 PROBE_RC=0
+  diagnosis
+  [[ "$output" == *"kind's default cluster starts fine"* ]]
+  grep -q "^create cluster --name athena-probe" "$TMP/kind-calls"
+  grep -q "^delete cluster --name athena-probe" "$TMP/kind-calls"
+}
+
+@test "after a failure, a failing plain kind cluster points at Docker" {
+  API_STATE="CONTAINER_EXITED 1" API_LOG="E1208 x"
+  export ATHENA_SKIP_PROBE=0 PROBE_RC=1
+  diagnosis
+  [[ "$output" == *"kind's own default cluster fails too"* && "$output" == *"Update Docker Desktop"* ]]
+  grep -q "^delete cluster --name athena-probe" "$TMP/kind-calls"
 }
 
 @test "a node that never started is reported as such" {

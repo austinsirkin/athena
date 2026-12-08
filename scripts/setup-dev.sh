@@ -48,9 +48,13 @@ PATH_MARKER_END="# <<< athena dev tools <<<"
 # Overridable so the tests can describe other machines.
 OS_RELEASE_FILE="${ATHENA_OS_RELEASE_FILE:-/etc/os-release}"
 PROC_VERSION_FILE="${ATHENA_PROC_VERSION_FILE:-/proc/version}"
-DOCKER_DESKTOP_EXE="${ATHENA_DOCKER_DESKTOP_EXE:-/mnt/c/Program Files/Docker/Docker/Docker Desktop.exe}"
 # Exists only when systemd is the init system (PID 1).
 SYSTEMD_RUN_DIR="${ATHENA_SYSTEMD_RUN_DIR:-/run/systemd/system}"
+
+# shellcheck source=lib/checkout.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/checkout.sh"
+# shellcheck source=lib/docker-hints.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/docker-hints.sh"
 
 # --- Options and state -----------------------------------------------------------
 PREFIX="${HOME}/.local"
@@ -61,6 +65,8 @@ INSTALL_DOCKER=0
 MODIFY_PATH=1
 SKIP_PROJECT=0
 FORCE=0
+ALLOW_WINDOWS_DRIVE=0
+CHECK_UPDATES=1
 REPO_ROOT=""
 WORK_DIR=""
 
@@ -135,6 +141,9 @@ Options:
                             Python and npm dependencies
       --force               Install the pinned versions even if a suitable
                             version is already on PATH
+      --allow-windows-drive On WSL, run even though the repository is under
+                            /mnt/<drive> (not recommended)
+      --no-update-check     Don't check GitHub for newer commits
   -h, --help                Show this help
 
 Exit status: 0 when everything is ready, 1 when something could not be
@@ -161,6 +170,8 @@ parse_args() {
       --no-modify-path) MODIFY_PATH=0 ;;
       --skip-project-deps) SKIP_PROJECT=1 ;;
       --force) FORCE=1 ;;
+      --allow-windows-drive) ALLOW_WINDOWS_DRIVE=1 ;;
+      --no-update-check) CHECK_UPDATES=0 ;;
       -h | --help)
         usage
         exit 0
@@ -800,6 +811,10 @@ docker_daemon_hint() {
 
 install_docker_engine() {
   local key="$WORK_DIR/docker.asc" fprs arch
+  if [[ "$WSL" -eq 2 ]] && docker_desktop_installed; then
+    err "Docker Desktop is installed on Windows, so a second Docker Engine inside WSL would only compete with it. Turn on Docker Desktop > Settings > Resources > WSL integration for this distro instead, and open a new terminal."
+    return 1
+  fi
   if [[ "$DISTRO_FAMILY" != "debian" || -z "$DOCKER_REPO_OS" || -z "$DOCKER_CODENAME" ]]; then
     err "--install-docker-engine supports Ubuntu and Debian only"
     return 1
@@ -883,19 +898,17 @@ step_docker() {
     record docker failed "Docker $version is too old: $DOCKER_MIN or newer is needed for BuildKit secrets"
     return 1
   fi
+  local where shadow
+  where="$(docker_operating_system)"
   if [[ "$(docker info --format '{{.CgroupVersion}}' 2>/dev/null)" == "1" ]]; then
-    record docker failed "Docker $version uses cgroup v1, which current Kubernetes (and so kind) refuses to run on. $(cgroup_v1_hint)"
+    record docker failed "Docker $version (${where:-unknown}) uses cgroup v1, which current Kubernetes (and so kind) refuses to run on. $(cgroup_v1_fix "$WSL")"
     return 1
   fi
-  record docker ok "Docker ${version:-$out}"
-}
-
-cgroup_v1_hint() {
-  if [[ "$WSL" -eq 2 ]]; then
-    echo "On WSL2: add '[wsl2]' and 'kernelCommandLine = cgroup_no_v1=all' to %UserProfile%\\.wslconfig in Windows, add '[boot]' and 'systemd=true' to /etc/wsl.conf, run 'wsl --shutdown' in PowerShell and reopen Ubuntu (or use Docker Desktop, which uses cgroup v2)"
-  else
-    echo "Boot with the kernel option systemd.unified_cgroup_hierarchy=1 to switch to cgroup v2"
+  shadow="$(local_engine_shadowing_desktop "$WSL")"
+  if [[ -n "$shadow" ]]; then
+    record "docker engine" warning "$shadow"
   fi
+  record docker ok "Docker ${version:-$out}${where:+ ($where)}"
 }
 
 # --- Project dependencies --------------------------------------------------------
@@ -947,15 +960,33 @@ step_project_deps() {
 }
 
 # --- Main ------------------------------------------------------------------------
-# Also listed in the summary (status "warning"), so it can't scroll away.
-preflight_warnings() {
-  if [[ "$WSL" -eq 2 ]]; then
-    case "$REPO_ROOT" in
-      /mnt/[a-zA-Z]/*)
-        record "repo location" warning "the repository is on the Windows drive ($REPO_ROOT). Clone it inside WSL instead (for example: cd ~ && git clone <repo-url> athena): Windows drives are slow from WSL and can't keep the generated secret files private (chmod 600 has no effect there)"
-        ;;
-    esac
+# Checks on the checkout itself, before anything is installed.
+# On WSL a repository under /mnt/<drive> is refused (unless
+# --allow-windows-drive), with an offer to copy it into WSL; a checkout that
+# is behind GitHub is a warning in the summary.
+check_checkout() {
+  local behind answer=""
+  if [[ "$WSL" -eq 2 ]] && on_windows_drive "$REPO_ROOT"; then
+    if [[ "$ALLOW_WINDOWS_DRIVE" -eq 1 ]]; then
+      record "repo location" warning "$(windows_drive_message "$REPO_ROOT")"
+    else
+      err "$(windows_drive_message "$REPO_ROOT")"
+      if [[ "$DRY_RUN" -eq 0 && -t 0 ]]; then
+        read -r -p "Copy the repository to ~/athena inside WSL now? [Y/n] " answer || answer=n
+        if [[ -z "$answer" || "$answer" == [yY]* ]]; then
+          "$REPO_ROOT/scripts/move-to-wsl.sh" || return 1
+        fi
+      fi
+      return 1
+    fi
   fi
+  if [[ "$CHECK_UPDATES" -eq 1 ]]; then
+    behind="$(checkout_behind_count "$REPO_ROOT")"
+    if [[ -n "$behind" && "$behind" -gt 0 ]]; then
+      record "repo version" warning "$(checkout_behind_message "$behind")"
+    fi
+  fi
+  return 0
 }
 
 cleanup() {
@@ -969,7 +1000,7 @@ main() {
   REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   detect_platform || return 1
   info "Setting up Athena's development tools on $(describe_platform)$([[ "$DRY_RUN" -eq 1 ]] && echo ' (dry run: nothing will change)')"
-  preflight_warnings
+  check_checkout || return 1
 
   if [[ "$DRY_RUN" -eq 0 ]]; then
     mkdir -p "$PREFIX/bin" || die "could not create $PREFIX/bin"

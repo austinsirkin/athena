@@ -30,10 +30,13 @@ help: ## Show this help
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 # --- Developer machine ---------------------------------------------------------
-.PHONY: setup
+.PHONY: setup move-to-wsl
 SETUP_ARGS ?=
 setup: ## Install the tools this project needs (SETUP_ARGS="--dry-run", see --help)
 	scripts/setup-dev.sh $(SETUP_ARGS)
+
+move-to-wsl: ## WSL: copy this repository from /mnt/c to ~/athena (same branch)
+	scripts/move-to-wsl.sh
 
 # --- Images ------------------------------------------------------------------
 .PHONY: build build-app build-db build-test

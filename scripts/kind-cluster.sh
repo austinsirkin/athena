@@ -17,10 +17,16 @@ PROC_VERSION_FILE="${ATHENA_PROC_VERSION_FILE:-/proc/version}"
 INOTIFY_DIR="${ATHENA_INOTIFY_DIR:-/proc/sys/fs/inotify}"
 REPO_ROOT="${ATHENA_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 MIN_MEMORY_BYTES=$((4 * 1024 * 1024 * 1024))
+MIN_CPUS=2
 MIN_INOTIFY_INSTANCES=512
 MIN_INOTIFY_WATCHES=524288
 
 PROBLEMS=0
+
+# shellcheck source=lib/checkout.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/checkout.sh"
+# shellcheck source=lib/docker-hints.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/docker-hints.sh"
 
 ok() { printf '  ok       %s\n' "$*"; }
 note() { printf '  warning  %s\n' "$*" >&2; }
@@ -48,32 +54,34 @@ check_docker() {
 # Kubernetes 1.35+ refuses to run on cgroup v1, and the node image kind uses is
 # newer, so the kubelet in the node would never start.
 check_cgroup() {
-  local version
+  local version wsl=0 where
+  is_wsl && wsl=2
   version="$(docker info --format '{{.CgroupVersion}}' 2>/dev/null || true)"
+  where="$(docker_operating_system)"
   case "$version" in
-    2) ok "Docker uses cgroup v2" ;;
-    1)
-      if is_wsl; then
-        problem "Docker uses cgroup v1, which current Kubernetes refuses to run on. On WSL2: in Windows, add these two lines to %UserProfile%\\.wslconfig: '[wsl2]' and 'kernelCommandLine = cgroup_no_v1=all'; in Ubuntu, add '[boot]' and 'systemd=true' to /etc/wsl.conf; then run 'wsl --shutdown' in PowerShell and reopen Ubuntu. Docker Desktop with WSL integration also works, as it uses cgroup v2."
-      else
-        problem "Docker uses cgroup v1, which current Kubernetes refuses to run on. Boot with the kernel option systemd.unified_cgroup_hierarchy=1 (or cgroup_no_v1=all) to switch to cgroup v2."
-      fi
-      ;;
+    2) ok "Docker (${where:-unknown}) uses cgroup v2" ;;
+    1) problem "Docker (${where:-unknown}) uses cgroup v1, which current Kubernetes refuses to run on. $(cgroup_v1_fix "$wsl")" ;;
     *) note "could not tell Docker's cgroup version ('$version'); cgroup v2 is required" ;;
   esac
+  where="$(local_engine_shadowing_desktop "$wsl")"
+  [[ -z "$where" ]] || note "$where"
 }
 
 check_repo_location() {
-  is_wsl || return 0
-  case "$REPO_ROOT" in
-    /mnt/[a-zA-Z]/*)
-      if [[ "${ATHENA_ALLOW_WINDOWS_DRIVE:-0}" == "1" ]]; then
-        note "repository is on the Windows drive ($REPO_ROOT); continuing because ATHENA_ALLOW_WINDOWS_DRIVE=1"
-      else
-        problem "the repository is on the Windows drive ($REPO_ROOT). The cluster's encryption key and the app's secrets are generated here, and on /mnt/<drive> 'chmod 600' has no effect, so they would be readable by anything on Windows; bind mounts from there into the cluster are also slow and unreliable. Clone it inside WSL instead: cd ~ && git clone https://github.com/austinsirkin/athena.git"
-      fi
-      ;;
-  esac
+  local behind
+  if is_wsl && on_windows_drive "$REPO_ROOT"; then
+    if [[ "${ATHENA_ALLOW_WINDOWS_DRIVE:-0}" == "1" ]]; then
+      note "repository is on the Windows drive ($REPO_ROOT); continuing because ATHENA_ALLOW_WINDOWS_DRIVE=1"
+    else
+      problem "$(windows_drive_message "$REPO_ROOT")"
+    fi
+  fi
+  if [[ "${ATHENA_NO_UPDATE_CHECK:-0}" != "1" ]]; then
+    behind="$(checkout_behind_count "$REPO_ROOT")"
+    if [[ -n "$behind" && "$behind" -gt 0 ]]; then
+      note "$(checkout_behind_message "$behind")"
+    fi
+  fi
 }
 
 # kind's known issue: too few inotify instances make pods fail with
@@ -90,14 +98,25 @@ check_inotify() {
   fi
 }
 
-check_memory() {
-  local bytes
+# The cluster, two app replicas, Postgres and cert-manager need room; with
+# too little, the API server or etcd stall and kubeadm times out.
+check_resources() {
+  local bytes cpus
   bytes="$(docker info --format '{{.MemTotal}}' 2>/dev/null || true)"
-  [[ "$bytes" =~ ^[0-9]+$ ]] || return 0
-  if ((bytes < MIN_MEMORY_BYTES)); then
-    note "Docker has $((bytes / 1024 / 1024)) MiB of memory; 4 GiB or more is recommended (Docker Desktop: Settings > Resources; WSL: 'memory=' in .wslconfig)"
-  else
-    ok "Docker has $((bytes / 1024 / 1024)) MiB of memory"
+  cpus="$(docker info --format '{{.NCPU}}' 2>/dev/null || true)"
+  if [[ "$bytes" =~ ^[0-9]+$ ]]; then
+    if ((bytes < MIN_MEMORY_BYTES)); then
+      problem "Docker has only $((bytes / 1024 / 1024)) MiB of memory; the cluster needs 4 GiB or more. Docker Desktop: Settings > Resources > Memory (with the WSL 2 backend: add 'memory=6GB' under '[wsl2]' in %UserProfile%\\.wslconfig, then 'wsl --shutdown')."
+    else
+      ok "Docker has $((bytes / 1024 / 1024)) MiB of memory"
+    fi
+  fi
+  if [[ "$cpus" =~ ^[0-9]+$ ]]; then
+    if ((cpus < MIN_CPUS)); then
+      problem "Docker has only $cpus CPU; the cluster needs $MIN_CPUS or more (Docker Desktop: Settings > Resources; WSL 2 backend: 'processors=4' under '[wsl2]' in %UserProfile%\\.wslconfig)."
+    else
+      ok "Docker has $cpus CPUs"
+    fi
   fi
 }
 
@@ -113,7 +132,7 @@ preflight() {
   echo "Checking this machine can run the kind cluster:"
   if check_docker; then
     check_cgroup
-    check_memory
+    check_resources
   fi
   check_repo_location
   check_inotify
@@ -243,6 +262,22 @@ diagnose() {
   fi
 }
 
+# After a failure: does kind's plain default cluster (none of Athena's
+# settings) start on this machine? That splits "this machine can't run
+# Kubernetes" from "something in Athena's cluster config".
+probe() {
+  local log_dir="$1" name="${CLUSTER}-probe"
+  [[ "${ATHENA_SKIP_PROBE:-0}" == "1" ]] && return 0
+  echo >&2
+  echo "Checking whether kind's plain default cluster starts here (about a minute)..." >&2
+  if kind create cluster --name "$name" --wait 120s >"$log_dir/probe.log" 2>&1; then
+    echo "RESULT: kind's default cluster starts fine, so this machine can run Kubernetes and the problem is in Athena's cluster settings. Send the CAUSE above and the logs folder." >&2
+  else
+    echo "RESULT: kind's own default cluster fails too, so Docker on this machine can't run Kubernetes yet, whatever Athena does. Update Docker Desktop, restart it (and run 'wsl --shutdown' on Windows), give it at least 4 GiB and 2 CPUs, then run 'make up' again. (Its output: $log_dir/probe.log)" >&2
+  fi
+  kind delete cluster --name "$name" >/dev/null 2>&1 || true
+}
+
 # kind prints kubeadm's whole verbose output and a Go stack trace on failure.
 # Keep all of it in a file and show only kind's own progress lines.
 create() {
@@ -263,6 +298,7 @@ create() {
   fi
   diagnose "$log_dir"
   kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+  probe "$log_dir"
   echo "kind-cluster: the half-created cluster was removed. Fix the cause above, then run 'make up' again. (kind's full output: $log_dir/kind-create.log)" >&2
   return 1
 }
