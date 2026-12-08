@@ -574,6 +574,20 @@ stopped_docker_stub() {
   [ "${#RESULT_NAMES[@]}" -eq 0 ]
 }
 
+@test "Docker on cgroup v1 fails with the WSL2 fix" {
+  WSL=2
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 1 ;; *) echo 29.1.2 ;; esac'
+  step_docker || true
+  [ "$(status_of docker)" = failed ]
+  [[ "$(detail_of docker)" == *"cgroup v1"* && "$(detail_of docker)" == *"cgroup_no_v1=all"* && "$(detail_of docker)" == *".wslconfig"* ]]
+}
+
+@test "Docker on cgroup v2 passes" {
+  make_stub docker 'case "$*" in *CgroupVersion*) echo 2 ;; *) echo 29.1.2 ;; esac'
+  step_docker
+  [ "$(status_of docker)" = ok ]
+}
+
 @test "a Docker too old for BuildKit secrets fails" {
   make_stub docker 'echo 20.10.24'
   step_docker || true

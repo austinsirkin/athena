@@ -83,13 +83,17 @@ openapi-check: ## Fail if docs/openapi.json is out of date
 	diff -q docs/openapi.json /tmp/athena-openapi.json
 
 # --- Local cluster -------------------------------------------------------------
-.PHONY: cluster-up cluster-down cert-manager secrets load deploy migrate up down renew-certs
+.PHONY: preflight cluster-up cluster-down cert-manager secrets load deploy migrate up down renew-certs
 cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypted in etcd)
+	@kind get clusters | grep -qx '$(CLUSTER)' || scripts/kind-cluster.sh preflight
 	scripts/gen-etcd-encryption.sh $(KIND_SECRETS)
 	sed 's|@@SECRETS_DIR@@|$(abspath $(KIND_SECRETS))|' $(KIND_CONFIG) > $(KIND_SECRETS)/cluster.rendered.yaml
 	@kind get clusters | grep -qx '$(CLUSTER)' || \
-	  kind create cluster --name $(CLUSTER) --config $(KIND_SECRETS)/cluster.rendered.yaml \
+	  CLUSTER=$(CLUSTER) scripts/kind-cluster.sh create $(KIND_SECRETS)/cluster.rendered.yaml \
 	    $(if $(strip $(KIND_IMAGE)),--image $(strip $(KIND_IMAGE)),) --wait 180s
+
+preflight: ## Check this machine can run the kind cluster (Docker, cgroup v2, repo location, limits)
+	scripts/kind-cluster.sh preflight
 
 cluster-down: ## Delete the kind cluster and ALL its data
 	kind delete cluster --name $(CLUSTER)

@@ -32,3 +32,6 @@ frontend/dist-mock/
 
 # Browser end-to-end run (Playwright install and screenshots)
 .e2e/
+
+# kind diagnostics from a failed cluster create
+/.kind-logs/
