@@ -35,7 +35,28 @@ probe_db_from_pod() {
   "${KUBECTL[@]}" run "$name" --rm -i --quiet --restart=Never --image="$DB_IMAGE" \
     --image-pull-policy=IfNotPresent --pod-running-timeout=60s \
     --overrides="{\"metadata\":{\"labels\":${label_json}},\"spec\":{\"automountServiceAccountToken\":false,\"securityContext\":{\"runAsNonRoot\":true,\"runAsUser\":999,\"seccompProfile\":{\"type\":\"RuntimeDefault\"}},\"containers\":[{\"name\":\"probe\",\"image\":\"${DB_IMAGE}\",\"command\":[\"pg_isready\",\"-h\",\"athena-db\",\"-p\",\"5432\",\"-t\",\"5\"],\"securityContext\":{\"allowPrivilegeEscalation\":false,\"capabilities\":{\"drop\":[\"ALL\"]}}}]}}" \
-    >/dev/null 2>&1
+    2>&1
+}
+
+# The labelled probe can lose a race on a fresh cluster: the DB pod may still
+# be settling, the probe pod's image may still be loading, or the CNI may not
+# have applied the NetworkPolicy allow rule to a brand-new pod yet. Retry for
+# up to DB_PROBE_ATTEMPTS x DB_PROBE_DELAY seconds (default 6 x 5s) and show
+# the last attempt's output if it never succeeds.
+DB_PROBE_ATTEMPTS="${DB_PROBE_ATTEMPTS:-6}"
+DB_PROBE_DELAY="${DB_PROBE_DELAY:-5}"
+probe_db_with_retry() {
+  local label_json="$1" attempt=1 output
+  while :; do
+    output="$(probe_db_from_pod "$label_json")" && return 0
+    [ "$attempt" -ge "$DB_PROBE_ATTEMPTS" ] && break
+    attempt=$((attempt + 1))
+    sleep "$DB_PROBE_DELAY"
+  done
+  echo "db probe failed after ${DB_PROBE_ATTEMPTS} attempts; last output:" >&2
+  echo "${output:-<none>}" >&2
+  "${KUBECTL[@]}" get pods,networkpolicy -o wide >&2 || true
+  return 1
 }
 
 db_sql() {
@@ -74,12 +95,15 @@ else
 fi
 
 # 3. network isolation
-if probe_db_from_pod '{"athena.io/db-client":"true"}'; then
+# The allowed path is checked first, with retries, so the blocked check below
+# runs only once the DB is known to be accepting connections; a blocked
+# result then means the NetworkPolicy, not a DB that wasn't up yet.
+if probe_db_with_retry '{"athena.io/db-client":"true"}'; then
   pass "labelled client reaches athena-db:5432"
 else
   fail "labelled client could not reach athena-db:5432"
 fi
-if probe_db_from_pod '{"app.kubernetes.io/name":"intruder"}'; then
+if probe_db_from_pod '{"app.kubernetes.io/name":"intruder"}' >/dev/null; then
   fail "unlabelled pod reached athena-db:5432 (NetworkPolicy not enforced?)"
 else
   pass "unlabelled pod is blocked from athena-db:5432"
