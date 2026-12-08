@@ -356,15 +356,20 @@ describe("review workflows, the board and removing fields", () => {
     expect(latest[0]!.title).toBe("c29");
   });
 
-  it("deletes unused fields and retires used ones", async () => {
+  it("deletes unused fields and asks for the count before deleting values", async () => {
     api.signInAs(admin);
     const unused = await api.createAttribute({ entity_type: "case", key: "a", label: "A", data_type: "text", choices: [], is_required: false });
     const used = await api.createAttribute({ entity_type: "case", key: "b", label: "B", data_type: "text", choices: [], is_required: false });
-    await api.createCase({ ...blank, attributes: { b: "x" } });
-    expect(await api.removeAttribute(unused.id)).toBe("deleted");
-    expect(await api.removeAttribute(used.id)).toBe("retired");
-    expect((await api.listAttributes("case")).map((d) => [d.key, d.is_active])).toEqual([["b", false]]);
+    const c = await api.createCase({ ...blank, attributes: { b: "x" } });
+    expect(await api.removeAttribute(unused.id)).toBe(0);
+    expect(await api.attributeUsage(used.id)).toBe(1);
+    await expect(api.removeAttribute(used.id)).rejects.toMatchObject({ code: "field_in_use" });
+    await expect(api.removeAttribute(used.id, 2)).rejects.toMatchObject({ code: "field_in_use" });
+    expect(await api.removeAttribute(used.id, 1)).toBe(1);
+    expect(await api.listAttributes("case")).toEqual([]);
+    expect((await api.getCase(c.id)).attributes).toEqual({});
     api.signInAs(creator);
-    await expect(api.removeAttribute(used.id)).rejects.toMatchObject({ kind: "forbidden" });
+    await expect(api.attributeUsage(used.id)).rejects.toMatchObject({ kind: "forbidden" });
   });
+
 });

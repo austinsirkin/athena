@@ -79,6 +79,7 @@ READER_FORBIDDEN = [
     ("patch", "tag-category", {"name": "x"}),
     ("post", "attributes", {"entity_type": "case", "key": "k", "label": "l", "data_type": "text"}),
     ("delete", "attribute", None),
+    ("get", "attribute-usage", None),
     ("post", "case-step", {"step": "TAG", "expected_version": 1}),
 ]
 

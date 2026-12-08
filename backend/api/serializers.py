@@ -407,11 +407,11 @@ class AttributeDefinitionUpdateSerializer(StrictSerializer):
 
 
 class AttributeRemovedSerializer(s.Serializer):
-    outcome = s.ChoiceField(
-        choices=["deleted", "retired"],
-        help_text="deleted: no record used the field. retired: records hold values, "
-        "so they are kept and the field is hidden from forms and pages.",
-    )
+    values_deleted = s.IntegerField(help_text="Records whose value for the field was deleted.")
+
+
+class AttributeUsageSerializer(s.Serializer):
+    records = s.IntegerField(help_text="Records holding a value for the field.")
 
 
 class AvatarUploadSerializer(s.Serializer):

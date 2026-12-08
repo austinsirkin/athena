@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 import pytest
 
 from attributes.models import AttributeDefinition
@@ -212,24 +214,50 @@ def test_latest_cases_limit(as_reader, creator):
 def test_admin_removes_an_unused_field(as_admin, admin):
     field = define_attribute(admin, entity_type="case", key="k", label="K", data_type="text")
     response = as_admin.delete(f"{API}/attributes/{field.public_id}")
-    assert response.status_code == 200 and response.json() == {"outcome": "deleted"}
+    assert response.status_code == 200 and response.json() == {"values_deleted": 0}
     assert not AttributeDefinition.objects.filter(pk=field.pk).exists()
 
 
-def test_removing_a_used_field_retires_it(as_admin, admin, creator):
-    field = define_attribute(admin, entity_type="case", key="k", label="K", data_type="text")
+def test_removing_a_used_field_needs_the_confirmed_count(as_admin, admin, creator):
+    field = define_attribute(admin, entity_type="case", key="k", label="Ward", data_type="text")
     case = create_case(creator, title="C")
     set_attributes(creator, "case", case.public_id, {"k": "value"})
-    response = as_admin.delete(f"{API}/attributes/{field.public_id}")
-    assert response.json() == {"outcome": "retired"}
-    detail = as_admin.get(f"{API}/cases/{case.public_id}").json()
-    assert detail["attributes"] == {}
+    usage = as_admin.get(f"{API}/attributes/{field.public_id}/usage")
+    assert usage.status_code == 200 and usage.json() == {"records": 1}
+    refused = as_admin.delete(f"{API}/attributes/{field.public_id}")
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "field_in_use"
+    assert refused.json()["message"].startswith('1 case holds a value for "Ward"')
+    done = as_admin.delete(f"{API}/attributes/{field.public_id}?confirm_records=1")
+    assert done.status_code == 200 and done.json() == {"values_deleted": 1}
+    assert as_admin.get(f"{API}/cases/{case.public_id}").json()["attributes"] == {}
 
 
-def test_creator_cannot_remove_fields(as_creator, admin):
+@pytest.mark.parametrize("raw", ["x", "-1", "1.5", "١"])
+def test_confirmation_must_be_digits(as_admin, admin, raw):
+    field = define_attribute(admin, entity_type="case", key="k", label="K", data_type="text")
+    query = urlencode({"confirm_records": raw})
+    response = as_admin.delete(f"{API}/attributes/{field.public_id}?{query}")
+    assert response.status_code == 400
+    assert "confirm_records" in response.json()["field_errors"]
+
+
+def test_creator_cannot_remove_fields_or_see_usage(as_creator, admin):
     field = define_attribute(admin, entity_type="case", key="k", label="K", data_type="text")
     assert as_creator.delete(f"{API}/attributes/{field.public_id}").status_code == 403
+    assert as_creator.get(f"{API}/attributes/{field.public_id}/usage").status_code == 403
 
 
 def test_removing_unknown_field_is_404(as_admin):
     assert as_admin.delete(f"{API}/attributes/A0000000000").status_code == 404
+    assert as_admin.get(f"{API}/attributes/A0000000000/usage").status_code == 404
+
+
+@pytest.mark.parametrize("value", ["", None])
+def test_workflow_cannot_be_cleared_on_edit(as_admin, project, value):
+    response = as_admin.patch(
+        f"{API}/projects/{project.public_id}", {"workflow": value}, format="json"
+    )
+    assert response.status_code == 400
+    project.refresh_from_db()
+    assert project.workflow_id is not None

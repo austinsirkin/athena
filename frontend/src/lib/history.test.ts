@@ -33,3 +33,11 @@ describe("history formatting", () => {
     ]);
   });
 });
+
+describe("removed custom fields", () => {
+  it("summarises the removal and shows the cleared value", () => {
+    const event = { action: "attribute_cleared", actor: null, occurred_at: "t", version: 3, changes: { attributes: { ward: { from: "4B", to: null } }, field_removed: "Ward" } };
+    expect(describeAction(event)).toBe("custom field Ward removed");
+    expect(changeLines(event).map((l) => l.field)).toEqual(["attributes.ward"]);
+  });
+});

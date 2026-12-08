@@ -378,7 +378,7 @@ export function ProjectFormPage({ mode }: { mode: "create" | "edit" }) {
         {workflows.length ? (
           <SelectField
             label="Review workflow"
-            hint="Its steps become the columns of the project's board."
+            hint="The type of record every case in this project is. Its steps are the columns of the project's board."
             value={values.workflow}
             onChange={(e) => set("workflow", e.target.value)}
             error={errors.workflow}
@@ -393,7 +393,7 @@ export function ProjectFormPage({ mode }: { mode: "create" | "edit" }) {
           </SelectField>
         ) : (
           <Notice kind="error">
-            Every project needs a review workflow, and there isn't one yet. Create one under{" "}
+            Every project needs a review workflow, which is the type of record its cases are, and there isn't one yet. Create one under{" "}
             <Link to="/admin/tags">Tags &amp; review steps</Link>: an exclusive category used on cases, with at least one step.
           </Notice>
         )}

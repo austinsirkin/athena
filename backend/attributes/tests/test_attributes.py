@@ -227,7 +227,8 @@ def test_values_must_be_a_mapping(creator, case):
 
 
 def test_unused_field_is_deleted_and_its_key_reusable(admin, priority):
-    assert services.remove_definition(admin, priority.public_id) == "deleted"
+    assert services.field_usage(admin, priority.public_id) == 0
+    assert services.remove_definition(admin, priority.public_id) == 0
     assert not AttributeDefinition.objects.filter(pk=priority.pk).exists()
     again = services.define_attribute(
         admin, entity_type="case", key="priority", label="Priority", data_type="text"
@@ -235,34 +236,99 @@ def test_unused_field_is_deleted_and_its_key_reusable(admin, priority):
     assert again.key == "priority"
 
 
-def test_field_with_values_is_retired_and_values_kept(admin, priority, case):
+def test_field_in_use_is_not_deleted_without_confirmation(admin, priority, case):
     services.set_attributes(admin, "case", case.public_id, {"priority": "High"})
-    assert services.remove_definition(admin, priority.public_id) == "retired"
-    priority.refresh_from_db()
-    assert not priority.is_active
-    assert CaseAttributeValue.objects.filter(definition=priority, entity=case).exists()
-    assert services.read_values("case", case) == {}  # gone from pages and forms
-    assert priority not in services.definitions_for("case")
+    with pytest.raises(Conflict) as excinfo:
+        services.remove_definition(admin, priority.public_id)
+    assert excinfo.value.code == "field_in_use"
+    assert (
+        str(excinfo.value)
+        == '1 case holds a value for "Priority". Confirm to delete the field and those values.'
+    )
+    assert AttributeDefinition.objects.filter(pk=priority.pk).exists()
+    assert CaseAttributeValue.objects.filter(definition=priority).count() == 1
 
 
-def test_removing_a_retired_field_with_values_again_is_harmless(admin, priority, case):
+@pytest.mark.parametrize("wrong", [0, 2, 99])
+def test_confirmation_must_match_the_current_count(admin, priority, case, wrong):
+    services.set_attributes(admin, "case", case.public_id, {"priority": "High"})
+    with pytest.raises(Conflict):
+        services.remove_definition(admin, priority.public_id, confirm_records=wrong)
+    assert CaseAttributeValue.objects.filter(definition=priority).exists()
+
+
+@pytest.mark.parametrize("bad", [-1, True, "1", 1.0])
+def test_confirmation_must_be_a_whole_number(admin, priority, bad):
+    with pytest.raises(ValidationFailed):
+        services.remove_definition(admin, priority.public_id, confirm_records=bad)
+
+
+def test_confirmed_removal_deletes_values_and_records_them(admin, creator, priority):
+    cases = [create_case(creator, title=f"C{n}") for n in range(2)]
+    for c, value in zip(cases, ["Low", "High"], strict=True):
+        services.set_attributes(admin, "case", c.public_id, {"priority": value})
+    assert services.field_usage(admin, priority.public_id) == 2
+    assert services.remove_definition(admin, priority.public_id, confirm_records=2) == 2
+    assert not AttributeDefinition.objects.filter(pk=priority.pk).exists()
+    assert not CaseAttributeValue.objects.exists()
+    for c, value in zip(cases, ["Low", "High"], strict=True):
+        event = AuditEvent.objects.filter(
+            entity_public_id=c.public_id, action=Action.ATTRIBUTE_CLEARED
+        ).get()
+        assert event.changes["attributes"] == {"priority": {"from": value, "to": None}}
+        assert event.changes["field_removed"] == "Priority"
+        assert event.actor == admin
+
+
+def test_retired_field_with_values_also_needs_confirmation(admin, priority, case):
     services.set_attributes(admin, "case", case.public_id, {"priority": "Low"})
-    services.remove_definition(admin, priority.public_id)
-    assert services.remove_definition(admin, priority.public_id) == "retired"
+    services.update_definition(admin, priority.public_id, {"is_active": False})
+    with pytest.raises(Conflict):
+        services.remove_definition(admin, priority.public_id)
+    assert services.remove_definition(admin, priority.public_id, confirm_records=1) == 1
 
 
-def test_user_field_values_are_checked_through_their_encrypted_table(admin, reader):
+def test_encrypted_user_values_are_deleted_and_recorded(admin, reader):
     field = services.define_attribute(
         admin, entity_type="user", key="pager", label="Pager", data_type="text"
     )
     services.set_attributes(admin, "user", reader.public_id, {"pager": "555"})
-    assert services.remove_definition(admin, field.public_id) == "retired"
+    assert services.remove_definition(admin, field.public_id, confirm_records=1) == 1
+    event = AuditEvent.objects.get(
+        entity_public_id=reader.public_id, action=Action.ATTRIBUTE_CLEARED
+    )
+    assert event.changes["attributes"]["pager"] == {"from": "555", "to": None}
+
+
+def test_a_value_added_after_counting_stops_the_removal(admin, priority, case, monkeypatch):
+    """Simulates another editor filling the field in between our count and
+    the delete: nothing is deleted and the Admin is asked again."""
+    services.set_attributes(admin, "case", case.public_id, {"priority": "Low"})
+    real_locked = services.locked_values
+
+    def locked_then_new_value(definition):
+        rows = real_locked(definition)
+        other = create_case(admin, title="Other")
+        CaseAttributeValue.objects.create(
+            entity=other, definition=definition, value_text="High", updated_by=admin
+        )
+        return rows
+
+    monkeypatch.setattr(services, "locked_values", locked_then_new_value)
+    with pytest.raises(Conflict) as excinfo:
+        services.remove_definition(admin, priority.public_id, confirm_records=1)
+    assert excinfo.value.code == "field_in_use"
+    assert AttributeDefinition.objects.filter(pk=priority.pk).exists()
+    assert CaseAttributeValue.objects.filter(definition=priority, entity=case).exists()
 
 
 @pytest.mark.parametrize("role_fixture", ["creator", "reader"])
-def test_only_admins_remove_fields(request, role_fixture, priority):
+def test_only_admins_remove_fields_or_see_usage(request, role_fixture, priority):
+    actor = request.getfixturevalue(role_fixture)
     with pytest.raises(PermissionDenied):
-        services.remove_definition(request.getfixturevalue(role_fixture), priority.public_id)
+        services.remove_definition(actor, priority.public_id)
+    with pytest.raises(PermissionDenied):
+        services.field_usage(actor, priority.public_id)
     assert AttributeDefinition.objects.filter(pk=priority.pk).exists()
 
 

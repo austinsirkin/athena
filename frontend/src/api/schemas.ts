@@ -215,8 +215,8 @@ export const boardSchema = z.object({
 });
 export type Board = z.infer<typeof boardSchema>;
 
-export const attributeRemovedSchema = z.object({ outcome: z.enum(["deleted", "retired"]) });
-export type AttributeRemoval = z.infer<typeof attributeRemovedSchema>["outcome"];
+export const attributeRemovedSchema = z.object({ values_deleted: z.number().int().nonnegative() });
+export const attributeUsageSchema = z.object({ records: z.number().int().nonnegative() });
 
 export const auditEventSchema = z.object({
   action: z.string(),
