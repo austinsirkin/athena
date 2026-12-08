@@ -3,8 +3,9 @@
 Athena is a clinical case management web application. Staff create and track
 cases, move them through review steps that an Admin names, tag and search them,
 and see who changed what in each case's history. It is built with Django 5.2 +
-Django REST Framework on PostgreSQL and a React + TypeScript front end, and runs
-as two containers (`athena_app`, `athena_db`) on a local Kubernetes cluster.
+Django REST Framework on PostgreSQL and a React + TypeScript front end. Try it
+with Docker alone, or run it as two containers (`athena_app`, `athena_db`) on a
+local Kubernetes cluster.
 
 ![Project board](docs/screenshots/project-board.png)
 
@@ -13,6 +14,7 @@ as two containers (`athena_app`, `athena_db`) on a local Kubernetes cluster.
 - [Quick start](#quick-start)
 - [Stopping and starting](#stopping-and-starting)
 - [What Athena does](#what-athena-does)
+- [Core and extras](#core-and-extras)
 - [Using Athena](#using-athena)
 - [API map](#api-map)
 - [Architecture](#architecture)
@@ -23,9 +25,31 @@ as two containers (`athena_app`, `athena_db`) on a local Kubernetes cluster.
 
 ## Quick start
 
-Works on Linux, macOS, and Windows through WSL2 (Ubuntu). You need
-[Docker](https://docs.docker.com/get-docker/) running and `git`; `make setup`
-installs everything else. Nothing calls a cloud service.
+Two ways to run it. Both work on Linux, macOS, and Windows through WSL2
+(Ubuntu), and neither calls a cloud service or needs real patient data.
+
+### Try it with Docker only
+
+You need [Docker](https://docs.docker.com/get-docker/) (with Compose), `git`
+and `make`.
+
+```bash
+git clone https://github.com/austinsirkin/athena.git ~/athena
+cd ~/athena
+make local-up      # build the app image, start it with PostgreSQL
+```
+
+Open **<http://127.0.0.1:8000/>** and choose **Create an account**. The first
+account becomes the Admin and starts with a ready review workflow. Then run
+`make local-demo` to add a demo project with cases at every review step.
+`make local-down` stops it (data kept); `make local-reset` deletes the data.
+This path uses plain HTTP and development settings; it is for trying the app
+([details](docs/setup.md#quick-run-without-kubernetes)).
+
+### Run the production-like setup on local Kubernetes
+
+You need [Docker](https://docs.docker.com/get-docker/) running and `git`;
+`make setup` installs everything else.
 
 ```bash
 git clone https://github.com/austinsirkin/athena.git ~/athena
@@ -36,7 +60,7 @@ make up        # create the cluster, build both images, deploy, run migrations
 ```
 
 Then open **<https://127.0.0.1/>** and choose **Create an account**. The first
-account becomes the Admin.
+account becomes the Admin. `make demo` adds the demo project.
 
 - **Windows (WSL2):** clone inside Linux (`~/athena`), not under `/mnt/c`, and
   turn on Docker Desktop's *Settings > Resources > WSL integration* for your
@@ -55,6 +79,8 @@ backend without the cluster.
 
 ## Stopping and starting
 
+For the Kubernetes setup:
+
 | You want to | Stop with | Start again with | What is kept |
 |---|---|---|---|
 | Pause the app, leave Kubernetes running | `make stop` | `make start` | Everything |
@@ -70,14 +96,17 @@ configuration, certificates and backups.
 - **Cases** with a title, description, project, assignee, tags and
   Admin-defined custom fields. Each gets a short public id (for example
   `C7M2Q9XK4TB`) that never changes.
-- **Review workflows.** An Admin names a workflow and its ordered steps
-  ("Triage", "Clinical review", "Approved"). Every project must use one; a
+- **Review workflows.** A workflow is an ordered list of steps. A new
+  installation starts with "Review" (Triage, Clinical review, Approved), and
+  Admins can rename, extend or add workflows. Every project must use one; a
   case is at exactly one step at a time, and the database enforces it.
 - **Review order and approval.** A case starts at the first step and moves
   forward one step at a time, so it cannot be completed without passing
   every review step. The last step is the approval: only an Admin can move a
   case into it or reopen it. Admins also choose which other steps need an
   Admin. The rules apply however the step is changed (board, case form, API).
+  Completion is durable: a workflow edit that would reopen completed cases,
+  or complete cases nobody approved, is refused.
 - **Project boards.** A project's cases appear as swim lanes, one per step.
   Creators and Admins drag a card to change its step, with permission checks,
   history and stale-edit protection.
@@ -97,14 +126,37 @@ configuration, certificates and backups.
   encryption of personal data, encrypted backups, locked-down pods
   ([docs/security.md](docs/security.md)).
 
+## Core and extras
+
+The core is what the case workflow needs, and it is where review should
+start:
+
+| Core | Where |
+|---|---|
+| Cases: create, view, edit, search | `backend/cases/services.py`, `queries.py` |
+| One review workflow from creation to approval, with invalid moves refused | `backend/cases/review.py` (the whole policy), `workflow.py` (board moves) |
+| Status and history of each case | `cases.review.review_status`, `backend/audit/` |
+| A JSON API over those service functions | `backend/api/` |
+| Tests of success and failure paths | `backend/cases/tests/`, `backend/api/tests/` |
+| A React + TypeScript UI for the flow | `frontend/src/pages/` |
+
+The extras make it closer to a service other engineers would run, and each
+can be left out without touching the core: the Kubernetes deployment
+(`infra/`, `docker/db`, `scripts/`), HTTPS and mutual TLS to the database,
+field-level encryption of personal data, encrypted backups, custom fields,
+free tags, project boards and profile pictures. The Docker-only quick run
+skips the platform extras entirely.
+
 ## Using Athena
 
 1. Open <https://127.0.0.1/> and choose **Create an account**. The first
    account becomes the Admin; later sign-ups start as Readers.
-2. Under **Tags & review steps**, create a workflow (for example "Review")
-   and add its steps in order. Tick **Needs Admin** on any step only Admins
-   may move cases into (the last step always needs one). Add free tags such
-   as "Urgent" if you want them.
+2. The starter workflow "Review" (Triage, Clinical review, Approved) is
+   ready. Under **Tags & review steps** you can rename or extend it, or add
+   other workflows. Tick **Needs Admin** on any step only Admins may move
+   cases into (the last step always needs one). Add free tags such as
+   "Urgent" if you want them. To skip steps 3 and 4, run `make local-demo`
+   (or `make demo`) for a demo project with cases at every step.
 3. Under **Custom fields**, add any extra case fields (text, number, date,
    choice, and so on). **Remove** deletes a field nobody has filled in. For a
    field records use, it first says how many records hold a value and asks
@@ -178,8 +230,8 @@ enforced by a test. The API is a thin layer: each view calls one service
 function, which does validation, permission checks, locking, auditing and
 the transaction. [docs/developer-guide.md](docs/developer-guide.md) is the
 short read for a new developer. Docker
-image names use underscores as requested; Kubernetes names cannot, so the
-cluster objects are `athena-app` and `athena-db`.
+images are `athena_app` and `athena_db`; Kubernetes names cannot contain
+underscores, so the cluster objects are `athena-app` and `athena-db`.
 [docs/architecture.md](docs/architecture.md) has the full deployment, the
 repository layout and where new code goes.
 
@@ -218,8 +270,8 @@ checks.
   your machine, so the browser warns until you trust it. In production, point
   the HTTPS certificate at a public issuer (for example ACME) and keep the
   internal CA for database traffic.
-- **Django 5.2.17** is pinned as the specification requires. Later 5.2.x patch
-  releases exist and should be adopted when allowed.
+- **Django 5.2.17** is pinned. Later 5.2.x patch releases exist and should be
+  adopted when allowed.
 
 - **Modular monolith, not separate services.** Moving a case updates the
   case, its step and its history in one database transaction; separate
@@ -227,37 +279,53 @@ checks.
   a module can be split out later.
 - **The last step is the approval.** Completion means reaching a workflow's
   last step, which only an Admin can do, and only from the step before it.
-- **Creator can create.** The brief describes Creator as "read and update";
-  the UI specification shows case creation for Creators, so Creators create
-  and update and only Admins delete.
+  Sending a case back (any earlier step) is how a reviewer asks for changes.
+- **Completion follows the step, and the step is protected.** Rather than a
+  separate "completed" flag that could disagree with the step, a case is
+  complete while it sits on the last step, and workflow edits that would
+  change which step is last are refused while cases sit on it. The history
+  records every move into and out of the last step.
+- **Workflows are data, not code.** Steps are Admin-named records, so a team
+  can change its review without a deploy. A fresh installation gets a
+  starter workflow so the core flow works from the first sign-up.
+- **Three roles.** Readers read; Creators create and update cases; Admins
+  also delete, approve, and manage people and configuration. The first
+  account is the Admin.
+- **Two ways to run.** Docker Compose for trying the app; Kubernetes for the
+  production-like setup (HTTPS, mutual TLS to the database, isolation,
+  backups). Both run the same image.
 
 ## Unfinished work
 
-- **Four-eyes approval.** Any Admin can approve, including the person who
-  created the case or moved it to review. A rule requiring a different
-  approver plugs into the same hook as the review order
-  ([docs/data-model.md](docs/data-model.md#review-order-casesreview)).
-- **Archived projects** stop board moves but their cases can still be edited;
-  whether archived should mean read-only is an open decision.
-- **User edits have no version check**, unlike cases and projects.
-- Email verification, password reset and password change (need an email
-  service), and multi-factor sign-in.
-- Paging beyond the API's list limits (50 cases per search).
-- History lines for a changed project or assignee show the record's id rather
-  than its name.
-- Point-in-time recovery (continuous WAL archiving); today's backups are
-  nightly logical dumps.
-- Shipping backups off the node automatically (today: `make backup-fetch`),
-  and a `make restore` that takes a fetched file into a new cluster.
-- Image signing and vulnerability scanning in CI.
-- A production overlay that pulls images from a registry and reads secrets
-  from an external secret manager.
+What I would do next, in order:
+
+1. **Four-eyes approval.** Any Admin can approve, including the person who
+   created the case or moved it to review. A rule requiring a different
+   approver plugs into the same hook as the review order
+   ([docs/data-model.md](docs/data-model.md#review-order-casesreview)).
+2. **An explicit "changes requested" outcome.** Today a reviewer sends a
+   case back to an earlier step; a named outcome with a required reason
+   would make the history clearer.
+3. **Archived projects** stop board moves but their cases can still be
+   edited; whether archived should mean read-only is an open decision.
+4. **User edits have no version check**, unlike cases and projects.
+5. **History lines for a changed project or assignee** show the record's id
+   rather than its name.
+6. **Paging** beyond the API's list limits (50 cases per search).
+7. Email verification, password reset and password change (need an email
+   service), and multi-factor sign-in.
+
+Platform follow-ups, after the product items: point-in-time recovery
+(continuous WAL archiving) instead of nightly logical dumps; shipping backups
+off the node automatically and a `make restore` from a fetched file; image
+signing and vulnerability scanning in CI; a production overlay that pulls
+images from a registry and reads secrets from an external secret manager.
 
 ## Further documentation
 
 | Document | Covers |
 |---|---|
-| [docs/setup.md](docs/setup.md) | Prerequisites, the setup script, pre-flight checks, developing without the cluster |
+| [docs/setup.md](docs/setup.md) | The Docker-only quick run, prerequisites, the setup script, pre-flight checks, developing without the cluster |
 | [docs/operations.md](docs/operations.md) | Everyday commands, configuration and environment variables, certificates, backups, scaling |
 | [docs/security.md](docs/security.md) | Network isolation, sign-in protection, encryption in transit and at rest, key rotation |
 | [docs/developer-guide.md](docs/developer-guide.md) | Start here to change the code: module layers, how a request travels, conventions, adding a feature |

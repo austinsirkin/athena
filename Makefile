@@ -85,6 +85,31 @@ openapi-check: ## Fail if docs/openapi.json is out of date
 	$(SPECTACULAR) --file /tmp/athena-openapi.json
 	diff -q docs/openapi.json /tmp/athena-openapi.json
 
+# --- Quick local run (Docker only, no Kubernetes) -------------------------------
+.PHONY: local-up local-demo local-down local-reset local-logs demo
+LOCAL_IMAGE   ?= athena_app:local
+LOCAL_COMPOSE := docker compose -f compose.yaml
+
+local-up: ## Quick run without Kubernetes: build, start, http://127.0.0.1:8000 (Docker only)
+	$(MAKE) build-app APP_IMAGE=$(LOCAL_IMAGE)
+	$(LOCAL_COMPOSE) up -d --wait
+	@echo "Athena is up at http://127.0.0.1:8000/ (sign up: the first account is the Admin, then run make local-demo)"
+
+local-demo: ## Quick run: add the demo project and cases (sign up first)
+	$(LOCAL_COMPOSE) exec app python manage.py seed_demo
+
+local-down: ## Quick run: stop both containers (data kept)
+	$(LOCAL_COMPOSE) down
+
+local-reset: ## Quick run: stop and delete the local database
+	$(LOCAL_COMPOSE) down --volumes
+
+local-logs: ## Quick run: follow the app and database logs
+	$(LOCAL_COMPOSE) logs -f
+
+demo: ## Cluster: add the demo project and cases (sign up first)
+	$(KUBECTL) exec deploy/athena-app -- python manage.py seed_demo
+
 # --- Local cluster -------------------------------------------------------------
 .PHONY: cert-status preflight cluster-up cluster-down cluster-stop cluster-start cert-manager secrets load deploy migrate up down renew-certs
 cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypted in etcd)

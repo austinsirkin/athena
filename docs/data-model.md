@@ -187,6 +187,14 @@ takes, and the last step means complete (approved):
   Only Admins add steps to a workflow (category tags are Admin-only).
 - **Reopening is an Admin's.** Only an Admin moves a completed case out of
   the last step or clears its step.
+- **Completion is durable.** A case is complete while it sits on the
+  workflow's last active step. An edit to the workflow that would change
+  which step is last (adding a step after it, reordering, retiring or
+  restoring a step) is refused with 409 `completed_cases` while any case
+  sits on the old last step (it would be reopened with no record) or on the
+  new one (it would be completed without an approval). The Admin reopens or
+  moves those cases first, and those moves are in each case's history.
+  Renaming, recolouring and reordering the earlier steps are always allowed.
 
 The rules are not tied to the board: `tagging` reports every change of a
 record's tag in an exclusive category (apply, remove, the tag set, case
@@ -194,7 +202,23 @@ creation, board move) to `tagging.rules` before writing it, inside the same
 transaction, and `cases` registers `enforce_review_order` there in
 `CasesConfig.ready`. So no path can bypass them, and another module can add
 its own rule (for example "a second reviewer must differ from the first")
-the same way. `cases.review.review_status` gives the case page its current
+the same way. Step edits have a matching hook: `tagging` reports any change
+to a category's active steps or their order to `tagging.rules.check_order`
+after writing it, inside the same transaction, and `cases` registers
+`protect_completion` there, so a refused edit is rolled back.
+
+### Starter workflow and demo data
+
+Every project needs a workflow, so a fresh installation would make its
+first Admin build one first. Instead, `accounts` runs `on_first_admin` hooks
+inside the first sign-up's transaction, and `projects.starter` registers
+one that adds "Review" (Triage, Clinical review, Approved) unless a workflow
+already exists. It is an ordinary workflow that Admins can rename, extend or
+replace. `cases.demo.seed_demo` (`manage.py seed_demo`, `make demo` or
+`make local-demo`) adds the project "Demo: Pharmacogenomics" with invented
+cases at no step, Triage, Clinical review and Approved, moved through the
+normal service functions so they have ordinary history. It needs an Admin
+to exist and does nothing the second time. `cases.review.review_status` gives the case page its current
 step, next step and whether the viewer may advance it.
 
 ## Custom fields (EAV)

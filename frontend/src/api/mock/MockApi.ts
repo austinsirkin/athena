@@ -363,6 +363,38 @@ export class MockApi implements AthenaApi {
   }
 
   /** The case's tag from its project's workflow, if any. */
+  private casesOn(tagId: string | undefined): number {
+    if (!tagId) return 0;
+    return [...this.cases.values()].filter((c) => c.tagIds.includes(tagId)).length;
+  }
+
+  private finalStepId(categoryId: string | null): string | undefined {
+    return categoryId ? this.activeSteps(categoryId).at(-1)?.id : undefined;
+  }
+
+  /** Like the API's protect_completion: a step edit may not change which
+   * step is last while cases sit on the old last step (they would be
+   * reopened) or the new one (they would be completed without approval). */
+  private protectCompletion(categoryId: string | null, beforeFinal: string | undefined) {
+    const category = categoryId ? this.categories.get(categoryId) : undefined;
+    if (!category?.exclusive || !category.applies_to_cases) return;
+    const afterFinal = this.finalStepId(categoryId);
+    if (afterFinal === beforeFinal) return;
+    const cases = (n: number) => (n === 1 ? "1 case" : `${n} cases`);
+    const reopened = this.casesOn(beforeFinal);
+    if (reopened)
+      throw conflict(
+        "completed_cases",
+        `${cases(reopened)} completed at "${this.tags.get(beforeFinal!)!.name}", the last step. This change would make another step the last one and reopen them without a record. Reopen or move those cases first.`,
+      );
+    const completed = this.casesOn(afterFinal);
+    if (completed)
+      throw conflict(
+        "completed_cases",
+        `${cases(completed)} at "${this.tags.get(afterFinal!)!.name}" would become complete without an Admin's approval, because this change makes it the last step. Move those cases first.`,
+      );
+  }
+
   private stepOf(c: StoredCase, workflowId: string): string | null {
     return c.tagIds.find((t) => this.tags.get(t)?.categoryId === workflowId) ?? null;
   }
@@ -516,10 +548,17 @@ export class MockApi implements AthenaApi {
         fieldErrors: { email: ["An account with this email already exists."] },
       });
     }
+    const first = this.users.size === 0;
     const user = this.insertUser({ email, name, password: input.password });
     this.sessionUserId = user.id;
     this.record("user", user.id, "created", 1);
+    // like the API: the first Admin finds a starter review workflow ready
+    if (first && !this.hasWorkflow()) this.insertWorkflow("Review");
     return this.toMe(user);
+  }
+
+  private hasWorkflow(): boolean {
+    return [...this.categories.values()].some((c) => c.exclusive && c.applies_to_cases && this.activeSteps(c.id).length > 0);
   }
 
   /** Creates a user directly (seeding and tests). First user is Admin. */
@@ -1127,7 +1166,14 @@ export class MockApi implements AthenaApi {
       categoryId,
     };
     if (tag.requires_admin && me.role !== "admin") throw forbidden();
+    const beforeFinal = this.finalStepId(categoryId);
     this.tags.set(tag.id, tag);
+    try {
+      this.protectCompletion(categoryId, beforeFinal);
+    } catch (error) {
+      this.tags.delete(tag.id);
+      throw error;
+    }
     return this.toTag(tag);
   }
 
@@ -1136,6 +1182,8 @@ export class MockApi implements AthenaApi {
     this.require("admin");
     const tag = this.tags.get(id);
     if (!tag) throw notFound();
+    const saved = { ...tag };
+    const beforeFinal = this.finalStepId(tag.categoryId);
     const errors: FieldErrors = {};
     if (patch.name !== undefined) tag.name = this.cleanText(patch.name, "name", errors, { required: true, max: 60 }) || tag.name;
     if (patch.color !== undefined && patch.color !== null) {
@@ -1152,6 +1200,12 @@ export class MockApi implements AthenaApi {
     if (patch.is_active !== undefined) tag.is_active = patch.is_active;
     if (patch.requires_admin !== undefined) tag.requires_admin = patch.requires_admin;
     if (Object.keys(errors).length) throw validation(errors);
+    try {
+      this.protectCompletion(tag.categoryId, beforeFinal);
+    } catch (error) {
+      Object.assign(tag, saved);
+      throw error;
+    }
     return this.toTag(tag);
   }
 

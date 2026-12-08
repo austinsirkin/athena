@@ -34,9 +34,9 @@ How the containers, Kubernetes objects and code fit together, and where new piec
 Base images are pinned by digest. Python dependencies are installed from a
 hash-locked requirements file, and npm dependencies from `package-lock.json`.
 
-Docker image names use underscores (`athena_app`, `athena_db`) as requested.
-Kubernetes object names cannot contain underscores, so the cluster objects are
-named `athena-app` and `athena-db`.
+The Docker images are named `athena_app` and `athena_db`. Kubernetes object
+names cannot contain underscores, so the cluster objects are named
+`athena-app` and `athena-db`.
 
 ## Repository layout
 

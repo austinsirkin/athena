@@ -15,6 +15,12 @@ creating a case), these rules apply:
   the review steps page); the last step always needs one.
 * **Reopening is an Admin's.** Only an Admin can move a complete case out of
   the last step or clear its step.
+* **Completion is durable.** A case is complete while it sits on its
+  workflow's last step, so an edit to the workflow that would change which
+  step is last (adding a step after it, reordering, retiring or restoring a
+  step) is refused while cases sit on the old or the new last step: it
+  would silently reopen approved cases, or complete cases nobody approved.
+  Reopen or move those cases first; each of those moves is in their history.
 
 Retired steps don't count as steps to pass through. The rules are
 registered with ``tagging.rules`` in ``CasesConfig.ready``.
@@ -26,10 +32,10 @@ from dataclasses import dataclass
 
 from accounts.models import Role
 from core.entities import EntityType
-from core.exceptions import PermissionDenied, ValidationFailed
+from core.exceptions import Conflict, PermissionDenied, ValidationFailed
 from projects.workflows import is_workflow
 from tagging.models import Tag
-from tagging.rules import StepChange
+from tagging.rules import StepChange, StepOrderChange
 
 from .models import CaseTag
 
@@ -102,6 +108,51 @@ def enforce_review_order(change: StepChange) -> None:
     check_reopen(change, final)
     check_no_skipping(change, steps)
     check_approval(change, final)
+
+
+# --- workflow edits -------------------------------------------------------------------------
+
+
+def cases_on(step: Tag | None) -> int:
+    """How many cases sit on ``step``."""
+    return 0 if step is None else CaseTag.objects.filter(tag=step).count()
+
+
+def plural_cases(count: int) -> str:
+    return "1 case" if count == 1 else f"{count} cases"
+
+
+def would_reopen_message(count: int, step: Tag) -> str:
+    return (
+        f'{plural_cases(count)} completed at "{step.name}", the last step. This change would '
+        "make another step the last one and reopen them without a record. Reopen or move "
+        "those cases first."
+    )
+
+
+def would_complete_message(count: int, step: Tag) -> str:
+    return (
+        f'{plural_cases(count)} at "{step.name}" would become complete without an Admin\'s '
+        "approval, because this change makes it the last step. Move those cases first."
+    )
+
+
+def protect_completion(change: StepOrderChange) -> None:
+    """The ``tagging.rules`` step order rule for case workflows: refuse a
+    workflow edit that changes which step is last while cases sit on the old
+    last step (they would be reopened) or on the new one (they would be
+    completed without approval)."""
+    if not is_workflow(change.category):
+        return
+    old, new = final_step(list(change.before)), final_step(list(change.after))
+    if old == new:
+        return
+    reopened = cases_on(old)
+    if reopened:
+        raise Conflict(would_reopen_message(reopened, old), code="completed_cases")
+    completed = cases_on(new)
+    if completed:
+        raise Conflict(would_complete_message(completed, new), code="completed_cases")
 
 
 def is_complete(step: Tag | None, category) -> bool:

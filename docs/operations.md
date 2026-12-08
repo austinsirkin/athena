@@ -9,6 +9,8 @@ Run `make help` for the full list.
 | Command | What it does |
 |---|---|
 | `make up` | Cluster + cert-manager + images + deploy |
+| `make demo` | Add the demo project with cases at every review step (after the first sign-up) |
+| `make local-up` / `make local-down` | The quick run without Kubernetes (see [setup](setup.md#quick-run-without-kubernetes)) |
 | `make start` / `make stop` | Start or stop the database and app together (data is kept) |
 | `make cluster-stop` / `make cluster-start` | Stop or start everything, including the kind node itself (data is kept) |
 | `make start-db` / `make stop-db` | Start or stop only the database |

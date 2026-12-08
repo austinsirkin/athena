@@ -1,7 +1,7 @@
 # Evaluation: functionality, security, performance, scalability
 
-This is a review of the whole application as it stands in PR 5, covering
-what was checked, what was found, what was changed, and what remains open.
+This is a review of the whole application, covering what was checked, what
+was found, what was changed, and what remains open.
 
 ## How it was checked
 
@@ -40,6 +40,8 @@ what was checked, what was found, what was changed, and what remains open.
 | 4 | API consistency | Unknown paths under `/api/` returned an HTML 404 page. | Any unknown path under `/api/` answers with the JSON error shape. |
 | 5 | Architecture | `projects.board` imported case models, so `projects` depended on `cases`. Other leaks: `core` imported `accounts` and DRF, `cases` used tagging's private `_check_can_apply`, and two cross-module imports were hidden inside functions to dodge cycles. | The board moved to `cases.board`. The `meta` view moved to `api`, and the blind-index command moved to `accounts`. The check functions became public, and the imports are now explicit. A test enforces the layer map. |
 | 6 | Performance | None found. Every list endpoint ran a fixed number of queries. | That is now locked in by a test, so a future N+1 fails CI. |
+| 6b | Data integrity | Completion was worked out from the workflow's current steps, so adding a step after the last one, reordering or retiring steps silently reopened approved cases (or completed unapproved ones), with nothing in the case's history. | Workflow edits that would change which step is last are refused (409 `completed_cases`) while cases sit on the old or new last step. Admins reopen or move those cases first, which their history records. |
+| 6c | Usability | A fresh installation had no review workflow, so the first Admin had to build one before making a project or a case. | The first sign-up gets a starter "Review" workflow (Triage, Clinical review, Approved), and `make demo` / `make local-demo` add a demo project with cases at every step. |
 | 7 | Security | The probe found no 5xx responses, no auth bypass and no Reader writes. Inputs are validated and capped, CSRF is enforced, sign-in lockout works, uploads are type-checked, and the last Admin is protected. | None needed. |
 
 ## Scalability
@@ -57,8 +59,7 @@ what was checked, what was found, what was changed, and what remains open.
 - **Modules.** Each module talks to the others only through service
   functions, so a module with its own scaling needs (search, history) could
   be split into its own service. The review order relies on one database
-  transaction, which is why it is kept as a modular monolith for now
-  (Austin's choice, 2026-12-08).
+  transaction, which is why it is kept as a modular monolith for now.
 
 ## Open items (not changed here)
 

@@ -30,7 +30,7 @@ from core.text import clean_text, normalize_search_query
 
 from . import rules
 from .models import COLOR_VALIDATOR, DEFAULT_COLOR, Tag, TagCategory
-from .rules import StepChange
+from .rules import StepChange, StepOrderChange
 
 NAME_MAX_LENGTH = 60
 DESCRIPTION_MAX_LENGTH = 2000
@@ -220,7 +220,7 @@ def create_tag(
     """Without a ``position`` the tag goes after its category's last tag, so
     steps added one by one keep the order they were added in."""
     fresh = require_role(actor, Role.CREATOR)
-    category = get_category(category_public_id) if category_public_id else None
+    category = get_category(category_public_id, for_update=True) if category_public_id else None
     if category is not None and fresh.role != Role.ADMIN:
         # Category tags are review steps or curated lists; Creators add free tags.
         raise PermissionDenied("Only Admins can add tags to a category.")
@@ -236,7 +236,9 @@ def create_tag(
         requires_admin=gated,
         created_by=fresh,
     )
+    before = active_steps_of(category)
     _save_unique(tag, "A tag with this name already exists here.")
+    report_order_change(fresh, category, before)
     return tag
 
 
@@ -253,8 +255,9 @@ def update_tag(actor: User, public_id: str, changes: Mapping[str, object]) -> Ta
     """Admins rename, recolour, reorder, retire (``is_active``) a tag, or
     set whether moving a case into it needs an Admin (``requires_admin``).
     Moving a tag between categories is not allowed: create a new tag."""
-    require_role(actor, Role.ADMIN)
+    admin = require_role(actor, Role.ADMIN)
     tag = get_tag(public_id, for_update=True)
+    before = active_steps_of(lock_category(tag.category))
     for key, raw in changes.items():
         if key == "name":
             tag.name = clean_name(raw)
@@ -277,7 +280,33 @@ def update_tag(actor: User, public_id: str, changes: Mapping[str, object]) -> Ta
             code="last_step",
         )
     _save_unique(tag, "A tag with this name already exists here.")
+    report_order_change(admin, tag.category, before)
     return tag
+
+
+def lock_category(category: TagCategory | None) -> TagCategory | None:
+    """Lock the category row so two step edits of one workflow run one at a time."""
+    if category is None:
+        return None
+    return TagCategory.objects.select_for_update().get(pk=category.pk)
+
+
+def active_steps_of(category: TagCategory | None) -> tuple[Tag, ...]:
+    """The category's active tags in step order (empty for no category)."""
+    if category is None:
+        return ()
+    return tuple(
+        Tag.objects.filter(category=category, is_active=True).order_by("position", "name", "pk")
+    )
+
+
+def report_order_change(actor: User, category: TagCategory | None, before: tuple) -> None:
+    """Tell the step order rules what an edit did to the category's steps.
+    Runs after the write, inside the caller's transaction, so a rule that
+    raises undoes the edit."""
+    if category is None:
+        return
+    rules.check_order(StepOrderChange(actor, category, before, active_steps_of(category)))
 
 
 def is_last_step_of_used_workflow(tag: Tag) -> bool:
