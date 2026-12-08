@@ -99,6 +99,7 @@ create-case button for Creator and above; the API follows the UI spec
 | `GET auth/me` | signed in | Current user and permissions |
 | `GET cases?q=&tag=&tag=&project=&assignee=&created_by=&limit=` | signed in | Search as you type: exact id, id prefix, or text in title, description or text custom fields; filters combine; tags must all match |
 | `GET cases/recent` | signed in | Dashboard: my 10 most recently updated cases (created by or assigned to me) |
+| `GET cases/latest?limit=` | signed in | Cases page before a search: everyone's most recently updated cases (default 25, at most 100) |
 | `POST cases` | Creator+ | Create, with optional `project`, `assignee`, `tags`, `attributes` |
 | `GET cases/{id}` | signed in | Case with tags, custom fields and `permissions` |
 | `PATCH cases/{id}` | Creator+ | Any of `title`, `description`, `project`, `assignee`, `attributes`, `tags` (complete set), with `expected_version` |
@@ -106,6 +107,7 @@ create-case button for Creator and above; the API follows the UI spec
 | `GET cases/{id}/history` | signed in | Change history, also after deletion |
 | `GET cases/deleted` | Admin | Deletion log: case id, who, when |
 | `POST cases/{id}/tags {tag}` / `DELETE cases/{id}/tags/{tag}` | Creator+ | Apply or remove one tag; a review step replaces the current step |
+| `POST cases/{id}/step {step, expected_version}` | Creator+ (Admin for restricted workflows) | Board drag and drop: put the case at a step of its project's workflow. 400 on `step` if the case has no project, the project is archived, or the step is retired or from another workflow; 409 `stale_version` if the case changed |
 | `GET users?q=&role=&limit=` | signed in | Search by id, name fragment, role; exact email for Admins; empty `q` lists newest |
 | `GET users/recent?role=` | signed in | Permissions page: 20 newest users |
 | `GET users/{id}` | signed in | Profile (private fields only for self and Admins) |
@@ -116,9 +118,10 @@ create-case button for Creator and above; the API follows the UI spec
 | `GET users/{id}/history` | Admin | Change history |
 | `POST users/{id}/tags` / `DELETE users/{id}/tags/{tag}` | Admin | Tag a user |
 | `GET projects?q=&mine=&include_archived=` | signed in | Top-nav list, search, or my projects |
-| `POST projects` | Admin | Create |
+| `POST projects` | Admin | Create; `workflow` (a review workflow's id) is required |
 | `GET/PATCH/DELETE projects/{id}` | signed in / Admin | Detail with members; edit everything but the id; delete only when empty |
 | `POST/DELETE projects/{id}/members/{user}` | Admin | Membership |
+| `GET projects/{id}/board?per_column=` | signed in | Swim lanes: one column per step of the project's workflow, each with its `total` and newest cases (default 50); a leading `step: null` column holds cases with no step of this workflow |
 | `GET projects/{id}/history` | signed in | Change history |
 | `POST projects/{id}/tags` / `DELETE projects/{id}/tags/{tag}` | Admin | Tag a project |
 | `GET tags?q=&applies_to=` | signed in | Tag picker search |
@@ -128,6 +131,7 @@ create-case button for Creator and above; the API follows the UI spec
 | `POST tag-categories`, `GET/PATCH tag-categories/{id}` | Admin | Create or reconfigure (`exclusive`, `restricted`, `applies_to_*`) |
 | `GET attributes?entity=` | signed in | Custom field definitions |
 | `POST attributes`, `GET/PATCH attributes/{id}` | Admin | Define fields (key, type and record type fixed once created) |
+| `DELETE attributes/{id}` | Admin | Remove a field: `{"outcome": "deleted"}` if no record holds a value, otherwise `{"outcome": "retired"}` (hidden everywhere, values and history kept) |
 
 ## Records
 
@@ -140,8 +144,11 @@ The full shapes are in the schema. In short:
 - **User**: `id, name, bio, role, is_active, date_joined, has_avatar,
   avatar_version, tags[]`, and `email`, `attributes` (self and Admins, else
   null) and `notes` (Admins, else null).
-- **Project**: `id, name, description, is_archived, created_at, updated_at,
-  version, tags[], attributes, members[]` (members on the detail view only).
+- **Project**: `id, name, description, is_archived, workflow{id,name},
+  created_at, updated_at, version, tags[], attributes, members[]` (members on
+  the detail view only).
+- **Board**: `project{id,name}, workflow{id,name}, columns[{step: Tag|null,
+  total, cases[]}]`.
 - **Tag**: `id, name, color, description, position, is_active,
   category{id, name, exclusive}|null`.
 - **Custom field values**: text, booleans and choices as JSON; numbers as

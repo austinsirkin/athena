@@ -118,7 +118,7 @@ PostgreSQL trigger rejects any `UPDATE` that tries.
 
 ## Tags and workflows
 
-Tags are the foundation for the review workflow that comes next.
+Tags are the foundation of the review workflow.
 
 - A `Tag` has a name, colour, description, position and an optional
   `TagCategory`. Tags without a category are free labels ("Urgent").
@@ -137,9 +137,40 @@ Tags are the foundation for the review workflow that comes next.
 - Tags are retired (`is_active = false`) rather than deleted, so history
   keeps its meaning.
 
-Not built yet (workflow stage): transition rules between steps and the
-"cannot complete without review and approval" check. Both can be added as
-service functions that inspect a case's exclusive-category tag.
+### Projects and their review workflow
+
+Every project has a required `workflow`: a foreign key (PROTECT) to an
+exclusive tag category that applies to cases and has at least one active
+step (`projects.workflows.resolve_workflow`). Reusing the tag category rather
+than adding a separate workflow table keeps one source of truth for a case's
+step: the database's one-tag-per-exclusive-category constraint already
+guarantees a case is at one step at a time, and every step change is already
+audited as "tag removed / tag added".
+
+- **Board** (`projects.board.project_board`): one column per step in
+  `position` order. Retired steps appear only while cases sit in them, and
+  cases without a step of this workflow are in a leading "no step" column.
+  Each column returns its total and its newest cases, in a fixed number of
+  queries however many cases there are.
+- **Moving a case** (`cases.workflow.move_case_to_step`): Creator or Admin
+  (Admin only if the category is restricted), the case row locked, its
+  `expected_version` checked, the step required to be an active step of the
+  case's project's workflow. The old step is removed and the new one applied
+  in one transaction, version bumped once.
+- **Guards** so a project can never be left without a usable workflow: a
+  category projects use cannot stop being exclusive or stop applying to cases
+  (409 `workflow_in_use`), and its last active step cannot be retired
+  (409 `last_step`). Deleting it is blocked by PROTECT.
+- **Changing a project's workflow** keeps cases' existing tags; cases whose
+  step belongs to the old workflow show in the "no step" column until moved.
+- **Migration** (`projects` 0002 to 0004): add the column as nullable, give
+  existing projects the first existing review workflow (or create "Review"
+  with Triage, Clinical review, Approved if there is none), then make it
+  required.
+
+Not built yet: transition rules between steps (any step can follow any
+other) and the "cannot complete without review and approval" check. Both fit
+in `cases.workflow.move_case_to_step`, which every board move goes through.
 
 ## Custom fields (EAV)
 
@@ -156,6 +187,10 @@ yes/no, date, date-time, choice.
 - A field's key, type and record type are fixed once created. Its label,
   help text, options, required flag, order and active flag can change.
   Removing an option still in use is refused.
+- Removing a field (`remove_definition`) deletes it only when no record
+  holds a value, so its key can be reused. A field with values is retired
+  instead (`is_active = false`): it disappears from forms, pages and search,
+  while the values and the history that mentions them are kept.
 - Required fields are enforced when a record is created and when a value is
   cleared; making an existing field required does not backfill old records.
 

@@ -43,7 +43,9 @@ export function withCardMoved(board: Board, caseId: string, stepId: string, upda
       const leaving = without.length !== column.cases.length;
       if (column.step?.id === stepId) return { ...column, cases: [card, ...without], total: column.total + (leaving ? 0 : 1) };
       return leaving ? { ...column, cases: without, total: column.total - 1 } : column;
-    }),
+    })
+    // Like the API, the "no step" lane only shows while it holds cases.
+    .filter((column) => column.step !== null || column.total > 0),
   };
 }
 
