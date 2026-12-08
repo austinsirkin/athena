@@ -35,7 +35,7 @@ describe("readableTextColor", () => {
 
 describe("TagChip", () => {
   it("renders tag text as text, never HTML", () => {
-    const tag: Tag = { id: "T1", name: "<img src=x onerror=alert(1)>", color: "#FFFFFF", description: "", position: 0, is_active: true, category: null };
+    const tag: Tag = { id: "T1", name: "<img src=x onerror=alert(1)>", color: "#FFFFFF", description: "", position: 0, is_active: true, requires_admin: false, category: null };
     const { container } = render(<TagChip tag={tag} />);
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByText(tag.name)).toBeInTheDocument();
@@ -70,6 +70,7 @@ describe("TagPicker", () => {
     description: "",
     position,
     is_active: true,
+    requires_admin: false,
     category: { id: "G1", name: "Review", exclusive: true },
   });
   const review: TagCategory = {
@@ -84,7 +85,7 @@ describe("TagPicker", () => {
     position: 0,
     tags: [step("T1", "Triage", 0), step("T2", "Approved", 1)],
   };
-  const urgent: Tag = { id: "T9", name: "Urgent", color: "#C2412D", description: "", position: 0, is_active: true, category: null };
+  const urgent: Tag = { id: "T9", name: "Urgent", color: "#C2412D", description: "", position: 0, is_active: true, requires_admin: false, category: null };
 
   it("allows only one step of an exclusive category", async () => {
     const onChange = vi.fn();

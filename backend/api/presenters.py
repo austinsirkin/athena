@@ -74,6 +74,7 @@ def tag_dict(tag: Tag) -> dict:
         "description": tag.description,
         "position": tag.position,
         "is_active": tag.is_active,
+        "requires_admin": tag.requires_admin,
         "category": category_ref(tag.category),
     }
 

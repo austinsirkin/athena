@@ -78,6 +78,9 @@ class Tag(models.Model):
     color = models.CharField(max_length=7, default=DEFAULT_COLOR, validators=[COLOR_VALIDATOR])
     position = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
+    # For a review step: only Admins may move a case into it. A workflow's
+    # last step always needs an Admin, whatever this says (cases.review).
+    requires_admin = models.BooleanField(default=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
     )

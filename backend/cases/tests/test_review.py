@@ -11,6 +11,8 @@ from cases.review import (
     enforce_review_order,
     final_step,
     is_complete,
+    needs_admin,
+    review_status,
     skipped_steps,
 )
 from cases.services import create_case
@@ -263,3 +265,73 @@ def test_final_step_and_completion(workflow, path):
     assert is_complete(path["approved"], workflow)
     assert not is_complete(path["review"], workflow)
     assert not is_complete(None, workflow)
+
+
+# --- steps Admins mark as needing an Admin ---------------------------------------------------
+
+
+def gate(admin, step, on=True):
+    return tags.update_tag(admin, step.public_id, {"requires_admin": on})
+
+
+def test_creator_cannot_enter_a_step_that_needs_an_admin(admin, creator, case, path):
+    gate(admin, path["review"])
+    move(creator, case, path["triage"])
+    with pytest.raises(PermissionDenied) as error:
+        move(creator, case, path["review"])
+    assert error.value.message == 'Only an Admin can move a case to "Clinical review".'
+    move(admin, case, path["review"])
+    assert step_of(case) == path["review"]
+
+
+def test_the_setting_can_be_changed_at_any_time(admin, creator, case, path):
+    gate(admin, path["triage"])
+    with pytest.raises(PermissionDenied):
+        move(creator, case, path["triage"])
+    gate(admin, path["triage"], on=False)
+    move(creator, case, path["triage"])
+    assert step_of(case) == path["triage"]
+
+
+def test_leaving_a_gated_step_needs_no_admin(admin, creator, case, path):
+    gate(admin, path["triage"])
+    move(admin, case, path["triage"])
+    move(creator, case, path["review"])
+    assert step_of(case) == path["review"]
+
+
+def test_the_last_step_needs_an_admin_even_when_not_marked(admin, creator, case, path):
+    gate(admin, path["approved"], on=False)
+    walk_to(creator, case, path["review"])
+    with pytest.raises(PermissionDenied):
+        move(creator, case, path["approved"])
+
+
+def test_status_says_when_the_next_step_needs_an_admin(admin, creator, case, path):
+    gate(admin, path["review"])
+    move(creator, case, path["triage"])
+    case.refresh_from_db()
+    status = review_status(case)
+    assert status.next_step == path["review"] and status.next_needs_admin
+
+
+def test_only_admins_create_or_change_gated_steps(admin, creator, workflow, path):
+    loose = create_category(admin, name="Loose", is_exclusive=True)
+    with pytest.raises(PermissionDenied):
+        tags.create_tag(
+            creator, name="Sign", category_public_id=loose.public_id, requires_admin=True
+        )
+    made = tags.create_tag(
+        admin, name="Sign", category_public_id=loose.public_id, requires_admin=True
+    )
+    assert made.requires_admin
+    with pytest.raises(PermissionDenied):
+        tags.update_tag(creator, path["triage"].public_id, {"requires_admin": True})
+    with pytest.raises(ValidationFailed):
+        tags.update_tag(admin, path["triage"].public_id, {"requires_admin": "yes"})
+
+
+def test_needs_admin(path):
+    assert needs_admin(path["approved"], path["approved"])
+    assert not needs_admin(path["review"], path["approved"])
+    assert not needs_admin(None, path["approved"])

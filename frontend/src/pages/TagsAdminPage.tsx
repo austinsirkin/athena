@@ -59,7 +59,40 @@ function useAction() {
   return { busy, error, run };
 }
 
-function TagRow({ tag, index, siblings, onChanged }: { tag: Tag; index: number; siblings: Tag[]; onChanged(): void }) {
+/** How a step's "needs an Admin" setting shows: not at all (free tags and
+ * non-workflow categories), as a fixed tick (a workflow's last active step,
+ * which always needs an Admin), or as a checkbox the Admin can change. */
+export type AdminGate = "none" | "final" | "editable";
+
+/** The id of the last active step: the approval, which always needs an Admin. */
+export function finalStepId(steps: Tag[]): string | null {
+  const active = steps.filter((t) => t.is_active);
+  return active.length ? active[active.length - 1]!.id : null;
+}
+
+export function gateFor(tag: Tag, isWorkflow: boolean, finalId: string | null): AdminGate {
+  if (!isWorkflow) return "none";
+  return tag.id === finalId ? "final" : "editable";
+}
+
+function AdminGateCheckbox({ tag, gate, busy, onToggle }: { tag: Tag; gate: AdminGate; busy: boolean; onToggle(on: boolean): void }) {
+  if (gate === "none") return null;
+  const final = gate === "final";
+  return (
+    <label className="checkbox checkbox--small" title={final ? "The last step is the approval and always needs an Admin." : undefined}>
+      <input
+        type="checkbox"
+        aria-label={`Only Admins move cases to ${tag.name}`}
+        checked={final || tag.requires_admin}
+        disabled={final || busy}
+        onChange={(e) => onToggle(e.target.checked)}
+      />
+      {final ? "Needs Admin (approval)" : "Needs Admin"}
+    </label>
+  );
+}
+
+function TagRow({ tag, index, siblings, gate = "none", onChanged }: { tag: Tag; index: number; siblings: Tag[]; gate?: AdminGate; onChanged(): void }) {
   const api = useApi();
   const [name, setName] = useState(tag.name);
   const [color, setColor] = useState(tag.color);
@@ -72,6 +105,7 @@ function TagRow({ tag, index, siblings, onChanged }: { tag: Tag; index: number; 
       for (const change of reorder(siblings, index, direction)) await api.updateTag(change.id, { position: change.position });
     }).then((ok) => ok && onChanged());
   const toggleActive = () => run(() => api.updateTag(tag.id, { is_active: !tag.is_active })).then((ok) => ok && onChanged());
+  const toggleGate = (on: boolean) => run(() => api.updateTag(tag.id, { requires_admin: on })).then((ok) => ok && onChanged());
 
   return (
     <li className={tag.is_active ? "tag-row-edit" : "tag-row-edit is-retired"}>
@@ -93,6 +127,7 @@ function TagRow({ tag, index, siblings, onChanged }: { tag: Tag; index: number; 
       <button type="button" className="btn btn--link" aria-label={`Move ${tag.name} down`} disabled={busy || index === siblings.length - 1} onClick={() => void move(1)}>
         ↓
       </button>
+      <AdminGateCheckbox tag={tag} gate={gate} busy={busy} onToggle={(on) => void toggleGate(on)} />
       <button type="button" className="btn btn--link" disabled={busy} onClick={() => void toggleActive()}>
         {tag.is_active ? "Retire" : "Restore"}
       </button>
@@ -248,6 +283,8 @@ export function TagsAdminPage() {
       {categories.length === 0 && <EmptyState title="No categories yet" />}
       {categories.map((category) => {
         const steps = [...category.tags].sort((a, b) => a.position - b.position);
+        const isWorkflow = category.exclusive && category.applies_to_cases;
+        const finalId = finalStepId(steps);
         return (
           <section key={category.id} className="card" aria-labelledby={`cat-${category.id}`}>
             <h2 id={`cat-${category.id}`}>
@@ -256,10 +293,22 @@ export function TagsAdminPage() {
             </h2>
             <CategorySettings key={`${category.id}-${category.name}`} category={category} onChanged={reload} />
             <h3>{category.exclusive ? "Steps, in order" : "Tags"}</h3>
+            {isWorkflow && (
+              <p className="muted small">
+                Tick "Needs Admin" on a step that only Admins may move cases into. The last step is the approval and always needs an Admin. You can change these at any time.
+              </p>
+            )}
             {steps.length ? (
               <ol className="tag-rows">
                 {steps.map((tag, i) => (
-                  <TagRow key={`${tag.id}-${tag.name}-${tag.color}-${tag.position}`} tag={tag} index={i} siblings={steps} onChanged={reload} />
+                  <TagRow
+                    key={`${tag.id}-${tag.name}-${tag.color}-${tag.position}`}
+                    tag={tag}
+                    index={i}
+                    siblings={steps}
+                    gate={tag.is_active ? gateFor(tag, isWorkflow, finalId) : "none"}
+                    onChanged={reload}
+                  />
                 ))}
               </ol>
             ) : (

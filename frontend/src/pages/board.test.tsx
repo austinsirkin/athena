@@ -133,7 +133,7 @@ describe("project board", () => {
 
 describe("board helpers", () => {
   const card = (id: string): CaseSummary => ({ id, title: id, project: null, assignee: null, created_at: "t", updated_at: "t", version: 1, tags: [] });
-  const step = (id: string) => ({ id, name: id, color: "#000000", description: "", position: 0, is_active: true, category: null });
+  const step = (id: string) => ({ id, name: id, color: "#000000", description: "", position: 0, is_active: true, requires_admin: false, category: null });
   const board: Board = {
     project: { id: "P1", name: "P" },
     workflow: { id: "G1", name: "W" },
@@ -258,7 +258,7 @@ describe("project form workflow", () => {
 describe("board helpers: the no-step lane", () => {
   it("drops the no-step lane once its last card moves out", () => {
     const c = { id: "C1", title: "C1", project: null, assignee: null, created_at: "t", updated_at: "t", version: 1, tags: [] };
-    const step = { id: "A", name: "A", color: "#000000", description: "", position: 0, is_active: true, category: null };
+    const step = { id: "A", name: "A", color: "#000000", description: "", position: 0, is_active: true, requires_admin: false, category: null };
     const board: Board = { project: { id: "P1", name: "P" }, workflow: { id: "G1", name: "W" }, columns: [{ step: null, total: 1, cases: [c] }, { step, total: 0, cases: [] }] };
     expect(withCardMoved(board, "C1", "A").columns.map((col) => col.step?.id ?? null)).toEqual(["A"]);
   });

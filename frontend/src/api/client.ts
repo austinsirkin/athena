@@ -87,6 +87,8 @@ export interface TagInput {
   description?: string;
   category?: string | null;
   position?: number;
+  /** Review steps: only Admins move cases into it. Admins only. */
+  requires_admin?: boolean;
 }
 
 export type TagPatch = Partial<Omit<TagInput, "category">> & { is_active?: boolean };

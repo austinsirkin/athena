@@ -89,6 +89,7 @@ class TagsView(AthenaView):
             color=data.get("color"),
             description=data.get("description", ""),
             position=data.get("position"),
+            requires_admin=data.get("requires_admin", False),
         )
         return render(TagSerializer, tag_dict(tag), status=status.HTTP_201_CREATED)
 

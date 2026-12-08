@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/errors";
 import { PASSWORD, makeWorld, renderApp, signedIn } from "../test/utils";
 import { countOf, keyFromLabel, parseChoices } from "./FieldsAdminPage";
-import { nextPosition, reorder } from "./TagsAdminPage";
+import { finalStepId, gateFor, nextPosition, reorder } from "./TagsAdminPage";
 
 function rowFor(name: string) {
   return screen.getByRole("link", { name }).closest("li")!;
@@ -102,6 +102,42 @@ describe("Permissions page", () => {
 });
 
 describe("Tags & review steps", () => {
+  it("lets Admins choose which steps need an Admin; the last step always does", async () => {
+    const world = makeWorld();
+    signedIn(world, "admin");
+    const flow = world.api.insertWorkflow();
+    const { user } = renderApp(world.api, "/admin/tags");
+    const approved = await screen.findByRole("checkbox", { name: "Only Admins move cases to Approved" });
+    expect(approved).toBeChecked();
+    expect(approved).toBeDisabled();
+    const review = screen.getByRole("checkbox", { name: "Only Admins move cases to Clinical review" });
+    expect(review).not.toBeChecked();
+    await user.click(review);
+    await waitFor(async () => expect((await world.api.listCategories()).flatMap((c) => c.tags).find((t) => t.id === flow.stepIds[1])?.requires_admin).toBe(true));
+    expect(await screen.findByRole("checkbox", { name: "Only Admins move cases to Clinical review" })).toBeChecked();
+    // and it can be changed back at any time
+    await user.click(screen.getByRole("checkbox", { name: "Only Admins move cases to Clinical review" }));
+    await waitFor(async () => expect((await world.api.listCategories()).flatMap((c) => c.tags).find((t) => t.id === flow.stepIds[1])?.requires_admin).toBe(false));
+  });
+
+  it("offers no Admin setting on free tags", async () => {
+    const world = makeWorld();
+    signedIn(world, "admin");
+    await world.api.createTag({ name: "Urgent" });
+    renderApp(world.api, "/admin/tags");
+    await screen.findByLabelText("Name for Urgent");
+    expect(screen.queryByRole("checkbox", { name: /Only Admins move cases/ })).toBeNull();
+  });
+
+  it("works out the final step and each step's setting", () => {
+    const t = (id: string, is_active = true) => ({ id, name: id, color: "#000000", description: "", position: 0, is_active, requires_admin: false, category: null });
+    expect(finalStepId([t("a"), t("b"), t("c", false)])).toBe("b");
+    expect(finalStepId([])).toBeNull();
+    expect(gateFor(t("b"), true, "b")).toBe("final");
+    expect(gateFor(t("a"), true, "b")).toBe("editable");
+    expect(gateFor(t("a"), false, null)).toBe("none");
+  });
+
   it("creates a workflow and names, orders and renames its steps", async () => {
     const world = makeWorld();
     signedIn(world, "admin");

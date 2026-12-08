@@ -10,7 +10,9 @@ creating a case), these rules apply:
   review step. Moving back to any earlier step (sending a case back) is
   allowed.
 * **Approval is an Admin's.** Only an Admin can move a case into the last
-  step, and only from the step just before it.
+  step, and only from the step just before it. Admins can mark other steps
+  as needing an Admin too (``Tag.requires_admin``, editable at any time on
+  the review steps page); the last step always needs one.
 * **Reopening is an Admin's.** Only an Admin can move a complete case out of
   the last step or clear its step.
 
@@ -73,9 +75,17 @@ def check_no_skipping(change: StepChange, steps: list[Tag]) -> None:
         )
 
 
+def needs_admin(step: Tag | None, final: Tag | None) -> bool:
+    """True when only an Admin may move a case into ``step``."""
+    return step is not None and (step == final or step.requires_admin)
+
+
 def check_approval(change: StepChange, final: Tag | None) -> None:
-    if final is not None and change.new == final and not is_admin(change.actor):
+    if not needs_admin(change.new, final) or is_admin(change.actor):
+        return
+    if change.new == final:
         raise PermissionDenied(APPROVE_DENIED)
+    raise PermissionDenied(f'Only an Admin can move a case to "{change.new.name}".')
 
 
 def check_reopen(change: StepChange, final: Tag | None) -> None:
@@ -128,9 +138,7 @@ def review_status(case) -> ReviewStatus | None:
     final = final_step(path)
     complete = step is not None and step == final
     upcoming = None if complete else next_step_after(path, step)
-    return ReviewStatus(
-        workflow, step, upcoming, complete, upcoming is not None and upcoming == final
-    )
+    return ReviewStatus(workflow, step, upcoming, complete, needs_admin(upcoming, final))
 
 
 def current_step_in(case, workflow) -> Tag | None:

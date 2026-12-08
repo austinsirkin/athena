@@ -178,7 +178,10 @@ takes, and the last step means complete (approved):
   step at a time, so completion is impossible without passing through every
   review step. Sending a case back to any earlier step is allowed.
 - **Approval is an Admin's.** Only an Admin moves a case into the last step,
-  and (by the rule above) only from the step before it.
+  and (by the rule above) only from the step before it. Admins can mark any
+  other step `requires_admin` (a `Tag` column, editable at any time) so that
+  only Admins move cases into it; the last step needs an Admin regardless.
+  Only Admins add steps to a workflow (category tags are Admin-only).
 - **Reopening is an Admin's.** Only an Admin moves a completed case out of
   the last step or clears its step.
 

@@ -35,6 +35,7 @@ what was checked, what was found, what was changed, and what remains open.
 |---|---|---|---|
 | 1 | Functionality (exercise must-pass) | Nothing stopped a case from being marked complete without review and approval. Any Creator could put a case straight into the last step, from the board, the tag picker, the tag API or when creating it. | New review order in `cases.review`, enforced on every path through the `tagging.rules` hook. A case moves forward one step at a time, only an Admin approves (last step), and only an Admin reopens. The case page shows the status and offers the next move. |
 | 2 | Functionality | Creating steps through the API without a `position` gave them all position 0, which ordered them alphabetically ("Approved" before "Triage"). | A new tag goes after its category's last tag unless a position is given. |
+| 2b | Security | The real API let Creators add tags to any unrestricted category, which included adding steps to a review workflow. The docs, the UI and the mock API all said category tags were Admin-only. | Only Admins can add tags to a category. Creators can still add free tags. |
 | 3 | Data integrity | `PATCH cases/{id}` and `PATCH projects/{id}` accepted edits without `expected_version`, so an API client could silently overwrite someone else's change. | `expected_version` is now required (400 if missing). The UI already sent it. |
 | 4 | API consistency | Unknown paths under `/api/` returned an HTML 404 page. | Any unknown path under `/api/` answers with the JSON error shape. |
 | 5 | Architecture | `projects.board` imported case models, so `projects` depended on `cases`. Other leaks: `core` imported `accounts` and DRF, `cases` used tagging's private `_check_can_apply`, and two cross-module imports were hidden inside functions to dodge cycles. | The board moved to `cases.board`. The `meta` view moved to `api`, and the blind-index command moved to `accounts`. The check functions became public, and the imports are now explicit. A test enforces the layer map. |
@@ -61,8 +62,9 @@ what was checked, what was found, what was changed, and what remains open.
 
 ## Open items (not changed here)
 
-- **Four-eyes approval.** Today any Admin can approve, including the case's
-  creator or the person who moved it to review. A second rule registered
+- **Four-eyes approval.** Admins now choose which steps need an Admin, but
+  any Admin can approve, including the case's creator or the person who
+  moved it to review. A second rule registered
   with `tagging.rules` would enforce "approver differs from reviewer".
 - **Archived projects.** Their cases can still be edited (title, fields and
   tags), while board moves are refused. A decision is needed on whether
@@ -70,8 +72,5 @@ what was checked, what was found, what was changed, and what remains open.
 - **Users have no `version`.** Two Admins editing the same user can
   overwrite each other's change. Adding a version to users, as cases and
   projects have, would close this.
-- **Mock parity.** In the mock API only Admins can create tags in a
-  category. The real API also lets Creators do this in unrestricted
-  categories. This affects UI tests only.
 - **Paging.** Lists are capped rather than paged; past 100 matches, a search
   needs refining.

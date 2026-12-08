@@ -68,6 +68,10 @@ class TagSerializer(s.Serializer):
     description = s.CharField(allow_blank=True)
     position = s.IntegerField()
     is_active = s.BooleanField()
+    requires_admin = s.BooleanField(
+        help_text="Review step: only Admins move a case into it (always true in effect for "
+        "a workflow's last step)."
+    )
     category = CategoryRefSerializer(allow_null=True)
 
 
@@ -342,6 +346,9 @@ class TagCreateSerializer(StrictSerializer):
     position = s.IntegerField(
         required=False, min_value=0, help_text="Defaults to after the category's last tag."
     )
+    requires_admin = s.BooleanField(
+        required=False, help_text="Admins only: moving a case into this step needs an Admin."
+    )
 
 
 class TagUpdateSerializer(StrictSerializer):
@@ -350,6 +357,7 @@ class TagUpdateSerializer(StrictSerializer):
     description = s.CharField(required=False, allow_blank=True, trim_whitespace=False)
     position = s.IntegerField(required=False, min_value=0)
     is_active = s.BooleanField(required=False)
+    requires_admin = s.BooleanField(required=False)
 
 
 class CategorySerializer(s.Serializer):

@@ -7,7 +7,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 const me = { id: "U0000000001", email: "a@b.co", name: "A", bio: "", role: "admin", date_joined: "2026-01-01T00:00:00Z", has_avatar: false, avatar_version: null };
-const tag = { id: "T0000000001", name: "Urgent", color: "#FF0000", description: "", position: 0, is_active: true, category: null };
+const tag = { id: "T0000000001", name: "Urgent", color: "#FF0000", description: "", position: 0, is_active: true, requires_admin: false, category: null };
 const caseBody = {
   id: "C0000000001",
   title: "T",

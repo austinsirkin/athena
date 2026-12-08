@@ -5032,6 +5032,9 @@
                     },
                     "is_active": {
                         "type": "boolean"
+                    },
+                    "requires_admin": {
+                        "type": "boolean"
                     }
                 }
             },
@@ -5313,6 +5316,10 @@
                     "is_active": {
                         "type": "boolean"
                     },
+                    "requires_admin": {
+                        "type": "boolean",
+                        "description": "Review step: only Admins move a case into it (always true in effect for a workflow's last step)."
+                    },
                     "category": {
                         "allOf": [
                             {
@@ -5329,7 +5336,8 @@
                     "id",
                     "is_active",
                     "name",
-                    "position"
+                    "position",
+                    "requires_admin"
                 ]
             },
             "TagCreateRequest": {
@@ -5356,6 +5364,10 @@
                         "type": "integer",
                         "minimum": 0,
                         "description": "Defaults to after the category's last tag."
+                    },
+                    "requires_admin": {
+                        "type": "boolean",
+                        "description": "Admins only: moving a case into this step needs an Admin."
                     }
                 },
                 "required": [

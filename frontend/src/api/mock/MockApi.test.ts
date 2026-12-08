@@ -423,3 +423,22 @@ describe("review order (same rules as cases.review)", () => {
     expect((await api.createCase(blank)).review).toBeNull();
   });
 });
+
+describe("steps that need an Admin", () => {
+  it("refuses a Creator moving a case into a step an Admin marked", async () => {
+    api.signInAs(admin);
+    const flow = api.insertWorkflow();
+    const [triage, review] = flow.stepIds as [string, string, string];
+    const project = await api.createProject({ name: "Cardiology", description: "", workflow: flow.id, tags: [], attributes: {} });
+    await api.updateTag(review, { requires_admin: true });
+    api.signInAs(creator);
+    const c = await api.createCase({ ...blank, project: project.id, tags: [triage] });
+    expect(c.review).toMatchObject({ next_needs_admin: true, can_advance: false });
+    await expect(api.moveCase(c.id, review, c.version)).rejects.toMatchObject({ status: 403, message: 'Only an Admin can move a case to "Clinical review".' });
+    await expect(api.createTag({ name: "Gate", category: flow.id, requires_admin: true })).rejects.toMatchObject({ status: 403 });
+    api.signInAs(admin);
+    await api.updateTag(review, { requires_admin: false });
+    api.signInAs(creator);
+    expect((await api.moveCase(c.id, review, c.version)).review?.step?.name).toBe("Clinical review");
+  });
+});

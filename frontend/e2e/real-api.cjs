@@ -78,7 +78,16 @@ const assert = require('assert');
     await page.getByLabel('New free tag').fill('Urgent');
     await page.getByRole('button', { name: 'Add' }).last().click();
     await page.getByLabel('Name for Urgent').waitFor();
+    // The last step is the approval: always Admin-only. Other steps are the Admin's choice.
+    const gate = (name) => page.getByRole('checkbox', { name: `Only Admins move cases to ${name}` });
+    assert.ok(await gate('Approved').isChecked());
+    assert.ok(await gate('Approved').isDisabled());
+    await gate('Clinical review').click();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Only Admins move cases to Clinical review"]')?.checked === true);
     await page.screenshot({ path: `${out}/08-tags.png`, fullPage: true });
+    // ...and can be changed again at any time.
+    await gate('Clinical review').click();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Only Admins move cases to Clinical review"]')?.checked === false);
   });
   await step('custom field', async () => {
     await page.click('text=Custom fields');

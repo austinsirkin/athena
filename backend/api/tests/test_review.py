@@ -104,3 +104,31 @@ def test_creator_cannot_reopen_an_approved_case(as_creator, as_admin, case, path
 def test_case_in_no_project_has_no_review(as_creator, creator):
     loose = create_case(creator, title="Loose")
     assert review_of(as_creator, loose.public_id) is None
+
+
+def test_admin_marks_a_step_as_needing_an_admin(as_admin, as_creator, as_reader, case, path):
+    url = f"{API}/tags/{path['review'].public_id}"
+    assert as_creator.patch(url, {"requires_admin": True}).status_code == 403
+    response = as_admin.patch(url, {"requires_admin": True})
+    assert response.status_code == 200 and response.json()["requires_admin"] is True
+    assert review_of(as_creator, case.public_id)["next_needs_admin"] is True
+    assert move(as_creator, case.public_id, path["review"]).status_code == 403
+    as_admin.patch(url, {"requires_admin": False})
+    assert move(as_creator, case.public_id, path["review"]).status_code == 200
+    listed = as_reader.get(f"{API}/tag-categories").json()["results"]
+    steps_out = next(c for c in listed if c["id"] == path["review"].category.public_id)["tags"]
+    assert {t["name"]: t["requires_admin"] for t in steps_out}["Clinical review"] is False
+
+
+def test_new_step_can_need_an_admin(as_admin, workflow):
+    response = as_admin.post(
+        f"{API}/tags",
+        {"name": "Pharmacist sign-off", "category": workflow.public_id, "requires_admin": True},
+    )
+    assert response.status_code == 201 and response.json()["requires_admin"] is True
+
+
+def test_only_admins_add_steps_to_a_workflow(as_creator, workflow):
+    response = as_creator.post(f"{API}/tags", {"name": "Shortcut", "category": workflow.public_id})
+    assert response.status_code == 403
+    assert as_creator.post(f"{API}/tags", {"name": "Free label"}).status_code == 201

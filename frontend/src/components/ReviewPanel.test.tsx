@@ -6,7 +6,7 @@ import type { ReviewStatus } from "../api/schemas";
 import { makeWorld, renderApp, signedIn } from "../test/utils";
 import { advanceLabel, reviewSummary } from "./ReviewPanel";
 
-const tag = (name: string) => ({ id: `T${name}`, name, color: "#000000", description: "", position: 0, is_active: true, category: null });
+const tag = (name: string) => ({ id: `T${name}`, name, color: "#000000", description: "", position: 0, is_active: true, requires_admin: false, category: null });
 const status = (overrides: Partial<ReviewStatus>): ReviewStatus => ({
   workflow: { id: "G1", name: "Review" },
   step: tag("Triage"),

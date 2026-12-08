@@ -126,7 +126,7 @@ create-case button for Creator and above; the API follows the UI spec
 | `POST projects/{id}/tags` / `DELETE projects/{id}/tags/{tag}` | Admin | Tag a project |
 | `GET tags?q=&applies_to=` | signed in | Tag picker search |
 | `POST tags` | Creator+ (Admin for categories) | Create a tag; without `position` it goes after its category's last tag, so steps keep the order they were added in |
-| `GET/PATCH tags/{id}` | signed in / Admin | Rename, recolour, reorder, retire |
+| `GET/PATCH tags/{id}` | signed in / Admin | Rename, recolour, reorder, retire, or set `requires_admin` (only Admins move cases into this step) |
 | `GET tag-categories` | signed in | Categories with their tags; `exclusive` categories are review workflows, tags ordered by `position` are the steps |
 | `POST tag-categories`, `GET/PATCH tag-categories/{id}` | Admin | Create or reconfigure (`exclusive`, `restricted`, `applies_to_*`) |
 | `GET attributes?entity=` | signed in | Custom field definitions |
@@ -166,6 +166,9 @@ rules, in `cases.review`:
   (400 `review_order`, naming the skipped steps). Moving back is allowed.
 - The last step is the approval: only an Admin moves a case into it, and
   only an Admin moves a completed case out of it or clears its step (403).
+- Admins choose which other steps also need an Admin to move a case into
+  (`requires_admin` on the step, editable at any time). The last step always
+  needs one, whatever its setting.
 - Retired steps are not required.
 
 ## Concurrency

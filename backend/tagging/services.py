@@ -53,6 +53,9 @@ MAX_TAGS_PER_RECORD = 50
 # --- validation helpers -------------------------------------------------------
 
 
+ADMIN_GATE_DENIED = "Only Admins can decide which steps need an Admin."
+
+
 def clean_name(raw: object) -> str:
     return clean_text(raw, field="name", max_length=NAME_MAX_LENGTH, required=True)
 
@@ -212,19 +215,25 @@ def create_tag(
     color: object = None,
     description: object = "",
     position: object = None,
+    requires_admin: object = False,
 ) -> Tag:
     """Without a ``position`` the tag goes after its category's last tag, so
     steps added one by one keep the order they were added in."""
     fresh = require_role(actor, Role.CREATOR)
     category = get_category(category_public_id) if category_public_id else None
-    if category is not None and category.is_restricted and fresh.role != Role.ADMIN:
-        raise PermissionDenied("Only Admins can add tags to this category.")
+    if category is not None and fresh.role != Role.ADMIN:
+        # Category tags are review steps or curated lists; Creators add free tags.
+        raise PermissionDenied("Only Admins can add tags to a category.")
+    gated = clean_flag("requires_admin", requires_admin)
+    if gated and fresh.role != Role.ADMIN:
+        raise PermissionDenied(ADMIN_GATE_DENIED)
     tag = Tag(
         name=clean_name(name),
         category=category,
         color=clean_color(color),
         description=clean_description(description),
         position=next_position(category) if position is None else clean_position(position),
+        requires_admin=gated,
         created_by=fresh,
     )
     _save_unique(tag, "A tag with this name already exists here.")
@@ -241,7 +250,8 @@ def next_position(category: TagCategory | None) -> int:
 
 @transaction.atomic
 def update_tag(actor: User, public_id: str, changes: Mapping[str, object]) -> Tag:
-    """Admins rename, recolour, reorder or retire (``is_active``) a tag.
+    """Admins rename, recolour, reorder, retire (``is_active``) a tag, or
+    set whether moving a case into it needs an Admin (``requires_admin``).
     Moving a tag between categories is not allowed: create a new tag."""
     require_role(actor, Role.ADMIN)
     tag = get_tag(public_id, for_update=True)
@@ -256,6 +266,8 @@ def update_tag(actor: User, public_id: str, changes: Mapping[str, object]) -> Ta
             tag.position = clean_position(raw)
         elif key == "is_active":
             tag.is_active = clean_flag(key, raw)
+        elif key == "requires_admin":
+            tag.requires_admin = clean_flag(key, raw)
         else:
             raise ValidationFailed.for_field(key, "Unknown or read-only field.")
     if not tag.is_active and is_last_step_of_used_workflow(tag):

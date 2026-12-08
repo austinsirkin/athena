@@ -54,7 +54,7 @@ In the containers the app is built into the `athena_app` image and served at
 | `/users/:id/edit` | self or Admin | Everyone edits their own name, bio and icon; Admins edit every field except the id (email, notes, active flag, tags, custom fields) |
 | `/profile` | signed in | Shortcut to your own profile (the Profile item in the avatar menu) |
 | `/admin/permissions` | Admin | 20 newest users, search by id, name fragment, email or permission level, and Reader / Creator / Admin radios per user |
-| `/admin/tags` | Admin | Tag categories and review workflows: name the steps, order them, recolour, rename, retire |
+| `/admin/tags` | Admin | Tag categories and review workflows: name the steps, order them, recolour, rename, retire, and tick which steps need an Admin (the last step always does) |
 | `/admin/fields` | Admin | Custom fields for cases, users and projects: add, edit, retire and remove |
 
 The layout follows familiar case-management tools: a top bar with the Athena
@@ -84,6 +84,13 @@ the card goes back and the reason is shown; on a version conflict the board
 reloads. Every move is in the case's history.
 
 ![Project board](screenshots/project-board.png)
+
+**Which steps need an Admin.** On Tags & review steps, each step of a review
+workflow has a "Needs Admin" box. A ticked step can only be entered by an
+Admin. The last step is the approval and is always ticked and locked. Admins
+can change the others at any time.
+
+![Review steps with Needs Admin](screenshots/review-steps-admin.png)
 
 **Review status on the case page.** The case page says where the case is in
 its project's workflow ("At "Triage". Next: "Clinical review".", "waiting for

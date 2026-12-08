@@ -54,6 +54,8 @@ export const tagSchema = z.object({
   description: z.string().optional().default(""),
   position: z.number().optional().default(0),
   is_active: z.boolean().optional().default(true),
+  /** Review step: only Admins move cases into it (the last step always needs one). */
+  requires_admin: z.boolean().optional().default(false),
   category: categoryRefSchema.nullable(),
 });
 export type Tag = z.infer<typeof tagSchema>;

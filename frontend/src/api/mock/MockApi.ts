@@ -282,7 +282,7 @@ export class MockApi implements AthenaApi {
     const complete = stepId !== null && stepId === final?.id;
     const index = stepId === null ? -1 : steps.findIndex((s) => s.id === stepId);
     const next = complete ? undefined : steps[index + 1];
-    const needsAdmin = next !== undefined && next.id === final?.id;
+    const needsAdmin = next !== undefined && (next.id === final?.id || next.requires_admin);
     const mayMove = ROLE_RANK[viewer.role] >= ROLE_RANK.creator;
     return {
       workflow: { id: workflow.id, name: workflow.name },
@@ -324,8 +324,12 @@ export class MockApi implements AthenaApi {
           throw new ApiError("validation", message, { status: 400, code: "review_order", fieldErrors: { [field]: [message] } });
         }
       }
-      if (newId !== null && newId === finalId && me.role !== "admin")
-        throw new ApiError("forbidden", APPROVE_DENIED, { status: 403, code: "permission_denied" });
+      if (newId !== null && me.role !== "admin") {
+        if (newId === finalId) throw new ApiError("forbidden", APPROVE_DENIED, { status: 403, code: "permission_denied" });
+        const target = this.tags.get(newId)!;
+        if (target.requires_admin)
+          throw new ApiError("forbidden", `Only an Admin can move a case to "${target.name}".`, { status: 403, code: "permission_denied" });
+      }
     }
   }
 
@@ -568,7 +572,7 @@ export class MockApi implements AthenaApi {
       position: this.categories.size,
     });
     const stepIds = steps.map((stepName, position) => {
-      const tag: StoredTag = { id: newPublicId("T"), name: stepName, color: "#10A5E7", description: "", position, is_active: true, categoryId: id };
+      const tag: StoredTag = { id: newPublicId("T"), name: stepName, color: "#10A5E7", description: "", position, is_active: true, requires_admin: false, categoryId: id };
       this.tags.set(tag.id, tag);
       return tag.id;
     });
@@ -1100,6 +1104,7 @@ export class MockApi implements AthenaApi {
   async createTag(input: TagInput): Promise<Tag> {
     await this.delay();
     const me = this.require("creator");
+    // like the API: only Admins add tags to a category (steps shape a workflow)
     if (input.category && me.role !== "admin") throw forbidden();
     const errors: FieldErrors = {};
     const name = this.cleanText(input.name, "name", errors, { required: true, max: 60 });
@@ -1118,8 +1123,10 @@ export class MockApi implements AthenaApi {
       // like the API: after the category's last tag
       position: input.position ?? (categoryId ? Math.max(-1, ...[...this.tags.values()].filter((t) => t.categoryId === categoryId).map((t) => t.position)) + 1 : 0),
       is_active: true,
+      requires_admin: input.requires_admin ?? false,
       categoryId,
     };
+    if (tag.requires_admin && me.role !== "admin") throw forbidden();
     this.tags.set(tag.id, tag);
     return this.toTag(tag);
   }
@@ -1143,6 +1150,7 @@ export class MockApi implements AthenaApi {
         throw conflict("last_step", "This is the last active step of a review workflow that projects use; add another step before retiring it.");
     }
     if (patch.is_active !== undefined) tag.is_active = patch.is_active;
+    if (patch.requires_admin !== undefined) tag.requires_admin = patch.requires_admin;
     if (Object.keys(errors).length) throw validation(errors);
     return this.toTag(tag);
   }
