@@ -29,8 +29,10 @@ import type {
 import { ApiError, fallbackMessage, type FieldErrors } from "../errors";
 import type {
   AttributeDefinition,
+  AttributeRemoval,
   Attributes,
   AuditEvent,
+  Board,
   Case,
   CaseSummary,
   EntityType,
@@ -42,7 +44,7 @@ import type {
   User,
   UserRef,
 } from "../schemas";
-import { categoryAppliesTo } from "../schemas";
+import { categoryAppliesTo, isReviewWorkflow } from "../schemas";
 import { newPublicId } from "./ids";
 
 const ROLE_RANK: Record<Role, number> = { reader: 0, creator: 1, admin: 2 };
@@ -61,9 +63,10 @@ interface StoredCase extends Omit<Case, "permissions" | "tags"> {
   tagIds: string[];
 }
 
-interface StoredProject extends Omit<Project, "tags" | "members"> {
+interface StoredProject extends Omit<Project, "tags" | "members" | "workflow"> {
   members: UserRef[];
   tagIds: string[];
+  workflowId: string;
 }
 
 interface StoredTag extends Omit<Tag, "category"> {
@@ -234,6 +237,7 @@ export class MockApi implements AthenaApi {
       assignee: c.assignee,
       created_at: c.created_at,
       updated_at: c.updated_at,
+      version: c.version,
       tags: this.tagsFor(c.tagIds),
     });
   }
@@ -251,8 +255,37 @@ export class MockApi implements AthenaApi {
   }
 
   private toProject(p: StoredProject, detail = true): Project {
-    const { tagIds, members, ...rest } = p;
-    return clone({ ...rest, members: detail ? members : null, tags: this.tagsFor(tagIds) });
+    const { tagIds, members, workflowId, ...rest } = p;
+    const workflow = this.categories.get(workflowId)!;
+    return clone({
+      ...rest,
+      workflow: { id: workflow.id, name: workflow.name },
+      members: detail ? members : null,
+      tags: this.tagsFor(tagIds),
+    });
+  }
+
+  /** Same rules as `projects.workflows.resolve_workflow` in the API. */
+  private resolveWorkflow(id: string | null | undefined, errors: FieldErrors): string {
+    if (!id) {
+      errors.workflow = ["Choose a review workflow."];
+      return "";
+    }
+    const category = this.categories.get(id);
+    if (!category) errors.workflow = ["No such review workflow."];
+    else if (!category.exclusive || !category.applies_to_cases)
+      errors.workflow = ["Only a category whose tags are exclusive and used on cases can be a review workflow."];
+    else if (!isReviewWorkflow(this.toCategory(category))) errors.workflow = ["This workflow has no active steps yet; add one first."];
+    return id;
+  }
+
+  private workflowInUse(categoryId: string): boolean {
+    return [...this.projects.values()].some((p) => p.workflowId === categoryId);
+  }
+
+  /** The case's tag from its project's workflow, if any. */
+  private stepOf(c: StoredCase, workflowId: string): string | null {
+    return c.tagIds.find((t) => this.tags.get(t)?.categoryId === workflowId) ?? null;
   }
 
   private toCategory(category: StoredCategory): TagCategory {
@@ -436,6 +469,37 @@ export class MockApi implements AthenaApi {
   }
 
   /** Signs a user in without a password (tests). */
+  /**
+   * Test and demo helper: a review workflow with ordered steps, created
+   * without a signed-in Admin (like `insertUser`). Returns the existing one
+   * if a category with this name exists.
+   */
+  insertWorkflow(name = "Clinical workflow", steps = ["Triage", "Clinical review", "Approved"]): { id: string; stepIds: string[] } {
+    const existing = [...this.categories.values()].find((c) => c.name === name);
+    if (existing) {
+      const stepIds = [...this.tags.values()].filter((t) => t.categoryId === existing.id).sort((a, b) => a.position - b.position).map((t) => t.id);
+      return { id: existing.id, stepIds };
+    }
+    const id = newPublicId("G");
+    this.categories.set(id, {
+      id,
+      name,
+      description: "",
+      exclusive: true,
+      restricted: false,
+      applies_to_cases: true,
+      applies_to_users: false,
+      applies_to_projects: false,
+      position: this.categories.size,
+    });
+    const stepIds = steps.map((stepName, position) => {
+      const tag: StoredTag = { id: newPublicId("T"), name: stepName, color: "#10A5E7", description: "", position, is_active: true, categoryId: id };
+      this.tags.set(tag.id, tag);
+      return tag.id;
+    });
+    return { id, stepIds };
+  }
+
   signInAs(userId: string): void {
     if (!this.users.has(userId)) throw new Error(`No mock user ${userId}`);
     this.sessionUserId = userId;
@@ -495,6 +559,41 @@ export class MockApi implements AthenaApi {
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, 10)
       .map((c) => this.toCaseSummary(c));
+  }
+
+  async latestCases(limit = 25): Promise<CaseSummary[]> {
+    await this.delay();
+    this.actor();
+    return [...this.cases.values()]
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .slice(0, Math.min(Math.max(limit, 1), 100))
+      .map((c) => this.toCaseSummary(c));
+  }
+
+  async moveCase(id: string, stepId: string, expectedVersion: number): Promise<Case> {
+    await this.delay();
+    const me = this.require("creator");
+    const step = this.tags.get(stepId);
+    const current = this.cases.get(id);
+    if (!step || !current) throw notFound();
+    if (current.version !== expectedVersion)
+      throw conflict("stale_version", "This case was changed by someone else. Reload and try again.");
+    const project = current.project ? this.projects.get(current.project.id) : undefined;
+    if (!project) throw validation({ step: ["Add the case to a project first."] });
+    if (project.is_archived) throw validation({ step: ["This case's project is archived."] });
+    if (step.categoryId !== project.workflowId) throw validation({ step: ["This step is not part of the project's review workflow."] });
+    if (!step.is_active) throw validation({ step: ["This step has been retired."] });
+    if (this.categories.get(project.workflowId)?.restricted && me.role !== "admin") throw forbidden();
+    const old = this.stepOf(current, project.workflowId);
+    if (old === stepId) return this.toCase(current, me);
+    const next = clone(current);
+    next.tagIds = [...next.tagIds.filter((t) => t !== old), stepId];
+    next.version += 1;
+    next.updated_at = this.timestamp();
+    next.updated_by = this.ref(me);
+    this.cases.set(id, next);
+    this.recordTagChanges("case", id, current.tagIds, next.tagIds, next.version);
+    return this.toCase(next, me);
   }
 
   async getCase(id: string): Promise<Case> {
@@ -773,6 +872,7 @@ export class MockApi implements AthenaApi {
     const errors: FieldErrors = {};
     const name = this.cleanText(input.name, "name", errors, { required: true, max: 150 });
     const description = this.cleanText(input.description, "description", errors, { max: 5000 });
+    const workflowId = this.resolveWorkflow(input.workflow, errors);
     if (name && [...this.projects.values()].some((p) => p.name.toLowerCase() === name.toLowerCase()))
       errors.name = ["A project with this name already exists."];
     this.validateTags(input.tags, "project", me, errors);
@@ -790,6 +890,7 @@ export class MockApi implements AthenaApi {
       members: [],
       attributes,
       tagIds: [...new Set(input.tags)],
+      workflowId,
     };
     this.projects.set(p.id, p);
     this.record("project", p.id, "created", 1);
@@ -812,6 +913,7 @@ export class MockApi implements AthenaApi {
     }
     if (patch.description !== undefined)
       next.description = this.cleanText(patch.description, "description", errors, { max: 5000 });
+    if (patch.workflow !== undefined) next.workflowId = this.resolveWorkflow(patch.workflow, errors);
     if (patch.tags !== undefined) {
       this.validateTags(patch.tags, "project", me, errors);
       next.tagIds = [...new Set(patch.tags)];
@@ -819,7 +921,11 @@ export class MockApi implements AthenaApi {
     if (patch.attributes !== undefined)
       next.attributes = { ...next.attributes, ...this.validateAttributes("project", patch.attributes, errors, false) };
     if (Object.keys(errors).length) throw validation(errors);
-    const changes = this.diff(current, next, ["name", "description", "tagIds", "attributes"]);
+    const changes = this.diff(current, next, ["name", "description", "workflowId", "tagIds", "attributes"]);
+    if (changes.workflowId) {
+      changes.workflow = changes.workflowId;
+      delete changes.workflowId;
+    }
     if (!Object.keys(changes).length) return this.toProject(current);
     next.version += 1;
     next.updated_at = this.timestamp();
@@ -837,6 +943,34 @@ export class MockApi implements AthenaApi {
       throw conflict("has_cases", "Move or delete this project's cases first.");
     this.projects.delete(id);
     this.record("project", id, "deleted", null);
+  }
+
+  async getBoard(projectId: string): Promise<Board> {
+    await this.delay();
+    this.actor();
+    const project = this.projects.get(projectId);
+    if (!project) throw notFound();
+    const workflow = this.categories.get(project.workflowId)!;
+    const cases = [...this.cases.values()]
+      .filter((c) => c.project?.id === projectId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const byStep = new Map<string | null, StoredCase[]>();
+    for (const c of cases) {
+      const step = this.stepOf(c, workflow.id);
+      byStep.set(step, [...(byStep.get(step) ?? []), c]);
+    }
+    const steps = [...this.tags.values()]
+      .filter((t) => t.categoryId === workflow.id && (t.is_active || byStep.has(t.id)))
+      .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+    const columns = [...(byStep.has(null) ? [null] : []), ...steps].map((step) => {
+      const inColumn = byStep.get(step ? step.id : null) ?? [];
+      return {
+        step: step ? this.toTag(step) : null,
+        total: inColumn.length,
+        cases: inColumn.slice(0, 50).map((c) => this.toCaseSummary(c)),
+      };
+    });
+    return clone({ project: { id: project.id, name: project.name }, workflow: { id: workflow.id, name: workflow.name }, columns });
   }
 
   async addMember(projectId: string, userId: string): Promise<Project> {
@@ -924,6 +1058,11 @@ export class MockApi implements AthenaApi {
     }
     if (patch.description !== undefined) tag.description = patch.description;
     if (patch.position !== undefined) tag.position = patch.position;
+    if (patch.is_active === false && tag.categoryId && this.workflowInUse(tag.categoryId)) {
+      const others = [...this.tags.values()].some((t) => t.categoryId === tag.categoryId && t.id !== tag.id && t.is_active);
+      if (!others)
+        throw conflict("last_step", "This is the last active step of a review workflow that projects use; add another step before retiring it.");
+    }
     if (patch.is_active !== undefined) tag.is_active = patch.is_active;
     if (Object.keys(errors).length) throw validation(errors);
     return this.toTag(tag);
@@ -979,6 +1118,12 @@ export class MockApi implements AthenaApi {
     };
     if (!applies.applies_to_cases && !applies.applies_to_users && !applies.applies_to_projects)
       errors.applies_to = ["Choose at least one record type."];
+    const staysWorkflow = (patch.exclusive ?? category.exclusive) && applies.applies_to_cases;
+    if (!staysWorkflow && this.workflowInUse(id))
+      throw conflict(
+        "workflow_in_use",
+        "Projects use this category as their review workflow, so it must stay exclusive and used on cases. Move those projects to another workflow first.",
+      );
     if (patch.exclusive === true && !category.exclusive) {
       const tagIds = new Set([...this.tags.values()].filter((t) => t.categoryId === id).map((t) => t.id));
       const holdsTwo = [...this.cases.values()].some((c) => c.tagIds.filter((t) => tagIds.has(t)).length > 1);
@@ -1056,6 +1201,22 @@ export class MockApi implements AthenaApi {
     if (patch.is_active !== undefined) def.is_active = patch.is_active;
     if (patch.position !== undefined) def.position = patch.position;
     return clone(def);
+  }
+
+  async removeAttribute(id: string): Promise<AttributeRemoval> {
+    await this.delay();
+    this.require("admin");
+    const def = this.attributes.get(id);
+    if (!def) throw notFound();
+    const records: { attributes: Attributes }[] =
+      def.entity_type === "case" ? [...this.cases.values()] : def.entity_type === "user" ? [...this.users.values()] : [...this.projects.values()];
+    const used = records.some((r) => r.attributes[def.key] !== undefined && r.attributes[def.key] !== null);
+    if (used) {
+      def.is_active = false;
+      return "retired";
+    }
+    this.attributes.delete(id);
+    return "deleted";
   }
 }
 

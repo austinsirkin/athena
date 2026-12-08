@@ -152,6 +152,14 @@ def sync_exclusive_column(category: TagCategory) -> None:
         )
 
 
+def workflow_still_valid(category: TagCategory) -> bool:
+    """False if projects use ``category`` as their workflow and it would no
+    longer qualify as one (exclusive and applying to cases)."""
+    if category.is_exclusive and category.applies_to_cases:
+        return True
+    return not category.projects.exists()
+
+
 @transaction.atomic
 def update_category(actor: User, public_id: str, changes: Mapping[str, object]) -> TagCategory:
     require_role(actor, Role.ADMIN)
@@ -168,6 +176,12 @@ def update_category(actor: User, public_id: str, changes: Mapping[str, object]) 
             setattr(category, key, clean_flag(key, raw))
         else:
             raise ValidationFailed.for_field(key, "Unknown or read-only field.")
+    if not workflow_still_valid(category):
+        raise Conflict(
+            "Projects use this category as their review workflow, so it must stay "
+            "exclusive and used on cases. Move those projects to another workflow first.",
+            code="workflow_in_use",
+        )
     if category.is_exclusive and not was_exclusive and exclusive_violations(category):
         raise Conflict(
             "Some records carry more than one tag from this category; "
@@ -232,8 +246,21 @@ def update_tag(actor: User, public_id: str, changes: Mapping[str, object]) -> Ta
             tag.is_active = clean_flag(key, raw)
         else:
             raise ValidationFailed.for_field(key, "Unknown or read-only field.")
+    if not tag.is_active and is_last_step_of_used_workflow(tag):
+        raise Conflict(
+            "This is the last active step of a review workflow that projects use; "
+            "add another step before retiring it.",
+            code="last_step",
+        )
     _save_unique(tag, "A tag with this name already exists here.")
     return tag
+
+
+def is_last_step_of_used_workflow(tag: Tag) -> bool:
+    category = tag.category
+    if category is None or not category.projects.exists():
+        return False
+    return not category.tags.filter(is_active=True).exclude(pk=tag.pk).exists()
 
 
 def search_tags(

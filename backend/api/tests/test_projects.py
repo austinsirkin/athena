@@ -8,6 +8,7 @@ from cases.services import create_case
 from projects.models import Project
 from projects.services import add_member, create_project
 from tagging.services import create_tag
+from tagging.testing import review_workflow_id
 
 from .conftest import API
 
@@ -16,7 +17,9 @@ pytestmark = pytest.mark.django_db
 
 @pytest.fixture
 def project(admin):
-    return create_project(admin, name="Cardiology", description="Heart")
+    return create_project(
+        admin, workflow=review_workflow_id(admin), name="Cardiology", description="Heart"
+    )
 
 
 def url(project_or_id, suffix: str = "") -> str:
@@ -26,7 +29,7 @@ def url(project_or_id, suffix: str = "") -> str:
 
 def test_everyone_lists_projects_alphabetically(as_reader, admin):
     for name in ("Oncology", "Cardiology", "Neurology"):
-        create_project(admin, name=name)
+        create_project(admin, workflow=review_workflow_id(admin), name=name)
     names = [p["name"] for p in as_reader.get(f"{API}/projects").json()["results"]]
     assert names == ["Cardiology", "Neurology", "Oncology"]
 
@@ -39,35 +42,43 @@ def test_archived_projects_hidden_unless_asked(as_admin, project):
 
 
 def test_search_projects_by_fragment(as_reader, admin, project):
-    create_project(admin, name="Oncology")
+    create_project(admin, workflow=review_workflow_id(admin), name="Oncology")
     found = as_reader.get(f"{API}/projects", {"q": "ardio"}).json()["results"]
     assert [p["id"] for p in found] == [project.public_id]
 
 
 def test_mine_lists_only_my_projects(as_reader, admin, reader, project):
-    create_project(admin, name="Other")
+    create_project(admin, workflow=review_workflow_id(admin), name="Other")
     add_member(admin, project.public_id, reader.public_id)
     found = as_reader.get(f"{API}/projects", {"mine": "true"}).json()["results"]
     assert [p["id"] for p in found] == [project.public_id]
 
 
-def test_admin_creates_project(as_admin):
-    response = as_admin.post(f"{API}/projects", {"name": "Renal", "description": "Kidneys"})
+def test_admin_creates_project(as_admin, workflow):
+    response = as_admin.post(
+        f"{API}/projects",
+        {"name": "Renal", "description": "Kidneys", "workflow": workflow.public_id},
+    )
     assert response.status_code == 201
     body = response.json()
     assert body["id"].startswith("P") and body["name"] == "Renal"
+    assert body["workflow"] == {"id": workflow.public_id, "name": "Review"}
     assert body["members"] == [] and body["version"] == 1
 
 
 @pytest.mark.parametrize("client_fixture", ["as_reader", "as_creator"])
-def test_only_admins_create_projects(request, client_fixture):
-    response = request.getfixturevalue(client_fixture).post(f"{API}/projects", {"name": "X"})
+def test_only_admins_create_projects(request, client_fixture, workflow):
+    response = request.getfixturevalue(client_fixture).post(
+        f"{API}/projects", {"name": "X", "workflow": workflow.public_id}
+    )
     assert response.status_code == 403
     assert not Project.objects.exists()
 
 
-def test_duplicate_project_name_conflicts(as_admin, project):
-    response = as_admin.post(f"{API}/projects", {"name": "cardiology"})
+def test_duplicate_project_name_conflicts(as_admin, project, workflow):
+    response = as_admin.post(
+        f"{API}/projects", {"name": "cardiology", "workflow": workflow.public_id}
+    )
     assert response.status_code == 409
 
 

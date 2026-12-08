@@ -44,23 +44,24 @@ In the containers the app is built into the `athena_app` image and served at
 |---|---|---|
 | `/login`, `/signup` | anyone | Sign in and create an account (the first account becomes the Admin) |
 | `/` | signed in | Dashboard: your 10 most recently updated cases |
-| `/cases` | signed in | Search cases by any combination of text or id, project, tag and assignee |
+| `/cases` | signed in | The 25 most recently updated cases until you search; then search by any combination of text or id, project, tag and assignee |
 | `/cases/new` | Creator+ | Create a case: title, description, project, assignee, tags, review step, custom fields |
 | `/cases/:id` | signed in | Case page with tags, custom fields, who/when created and updated, and the full change history |
 | `/cases/:id/edit` | Creator+ | Update every field except the id; Admins also see Delete on the case page |
-| `/projects`, `/projects/:id` | signed in | Project list and project page (members, tags, fields, cases) |
-| `/projects/new`, `/projects/:id/edit` | Admin | Create and edit projects; Admins manage members on the project page |
+| `/projects`, `/projects/:id` | signed in | Project list and project page: members, tags, fields, its review workflow, and its cases as a swim-lane board; Creators and Admins add existing cases and move cards between steps |
+| `/projects/new`, `/projects/:id/edit` | Admin | Create and edit projects, including the required review workflow; Admins manage members on the project page |
 | `/users`, `/users/:id` | signed in | People search and profile pages with each person's current cases |
 | `/users/:id/edit` | self or Admin | Everyone edits their own name, bio and icon; Admins edit every field except the id (email, notes, active flag, tags, custom fields) |
 | `/profile` | signed in | Shortcut to your own profile (the Profile item in the avatar menu) |
 | `/admin/permissions` | Admin | 20 newest users, search by id, name fragment, email or permission level, and Reader / Creator / Admin radios per user |
 | `/admin/tags` | Admin | Tag categories and review workflows: name the steps, order them, recolour, rename, retire |
-| `/admin/fields` | Admin | Custom fields for cases, users and projects |
+| `/admin/fields` | Admin | Custom fields for cases, users and projects: add, edit, retire and remove |
 
 The layout follows familiar case-management tools: a top bar with the Athena
-logo (always back to the dashboard), a project switcher and the avatar menu
-(Profile, plus Permissions for Admins, and Sign out); and a left bar with
-Create case (Creator and above only), live case search and navigation.
+logo (always back to the dashboard) and the avatar menu (Profile, plus
+Permissions for Admins, and Sign out); and a left bar with Create case
+(Creator and above only), live case search and navigation, including
+Projects.
 
 **Live search.** Each keystroke schedules a query; a 120 ms pause sends it, the
 previous request is aborted, and late answers are ignored, so the results
@@ -71,7 +72,28 @@ and Enter pick a result.
 **Review workflows.** A tag category marked "Review workflow" holds one tag at
 a time per record; its tags are the ordered steps, named by Admins. The case
 form shows each workflow as a single select, so a case can't be in two steps.
-This is the foundation for the review process that comes next.
+
+**Project board.** Every project names one review workflow, and its page
+shows the project's cases in one swim lane per step (plus a "No step yet"
+lane while some cases have no step of this workflow). Creators and Admins
+drag a card to another lane, or use the card's "Move to" menu, which works
+from the keyboard and screen readers. The card moves at once; the API then
+checks the role, that the step belongs to the project's workflow and that
+nobody changed the case meanwhile (`expected_version`). If the API refuses,
+the card goes back and the reason is shown; on a version conflict the board
+reloads. Every move is in the case's history.
+
+![Project board](screenshots/project-board.png)
+
+**Adding cases from the project page.** "Add existing cases" opens a search
+(by id or text); Add files a case under the project, or Move here for a case
+in another project. It is an ordinary case update with the case's version.
+
+**Removing custom fields.** Remove deletes a field nobody has filled in. A
+field that records already hold values for is retired instead: it leaves
+every form and page, but the values and the history that mentions them are
+kept (medical records should not lose data silently). Retired fields can be
+shown again with "Show retired fields" and reactivated.
 
 ## Design
 
@@ -204,10 +226,12 @@ runs it against a fresh dev server. The screenshots in
   request for every character. Each pause still queries the database, and
   stale requests are cancelled, which keeps results current without flooding
   the API during fast typing.
-- **The Cases page asks for a query or a filter**, matching the API, rather
-  than listing every case.
-- **The top-bar project switcher lists all projects.** `GET projects?mine=true`
-  exists if it should list only the user's own.
+- **The Cases page lists the 25 most recent cases** until you search, rather
+  than every case; searching narrows it.
+- **No project switcher in the top bar.** The left bar's Projects link is the
+  single way in.
+- **Board lanes show the 50 newest cases each** with the lane's total; older
+  ones are found through search.
 - **The mock is for development and tests**, not a security boundary.
 
 ## Not yet done
@@ -216,5 +240,4 @@ runs it against a fresh dev server. The screenshots in
 - Client-side cropping before icon upload (the server already re-encodes).
 - History lines for a changed project or assignee show the record's id rather
   than its name (the API's diff stores ids).
-- One-click review-step changes on the case page (the API's
-  `POST cases/{id}/tags` is ready for it).
+- Reordering cards within a lane (cards are ordered by last update).

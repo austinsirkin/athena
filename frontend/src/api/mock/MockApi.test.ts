@@ -172,7 +172,7 @@ describe("case search", () => {
   });
 
   it("combines filters", async () => {
-    const p = await api.createProject({ name: "Cardio", description: "", tags: [], attributes: {} });
+    const p = await api.createProject({ name: "Cardio", description: "", workflow: api.insertWorkflow().id, tags: [], attributes: {} });
     const t = await api.createTag({ name: "Urgent" });
     const hit = await api.createCase({ ...blank, title: "Alpha", project: p.id, tags: [t.id], assignee: creator });
     await api.createCase({ ...blank, title: "Alpha two", project: p.id });
@@ -242,20 +242,20 @@ describe("users and roles", () => {
 describe("projects, tags and fields", () => {
   it("restricts project management to Admins", async () => {
     api.signInAs(creator);
-    await expect(api.createProject({ name: "X", description: "", tags: [], attributes: {} })).rejects.toMatchObject({ kind: "forbidden" });
+    await expect(api.createProject({ name: "X", description: "", workflow: api.insertWorkflow().id, tags: [], attributes: {} })).rejects.toMatchObject({ kind: "forbidden" });
   });
 
   it("refuses duplicate project names and deleting projects in use", async () => {
     api.signInAs(admin);
-    const p = await api.createProject({ name: "Cardio", description: "", tags: [], attributes: {} });
-    await expect(api.createProject({ name: "cardio", description: "", tags: [], attributes: {} })).rejects.toMatchObject({ kind: "validation" });
+    const p = await api.createProject({ name: "Cardio", description: "", workflow: api.insertWorkflow().id, tags: [], attributes: {} });
+    await expect(api.createProject({ name: "cardio", description: "", workflow: api.insertWorkflow().id, tags: [], attributes: {} })).rejects.toMatchObject({ kind: "validation" });
     await api.createCase({ ...blank, project: p.id });
     await expect(api.deleteProject(p.id)).rejects.toMatchObject({ code: "has_cases" });
   });
 
   it("returns members only on project detail", async () => {
     api.signInAs(admin);
-    const p = await api.createProject({ name: "Onc", description: "", tags: [], attributes: {} });
+    const p = await api.createProject({ name: "Onc", description: "", workflow: api.insertWorkflow().id, tags: [], attributes: {} });
     await api.addMember(p.id, reader);
     expect((await api.getProject(p.id)).members).toEqual([{ id: reader, name: "Reed" }]);
     expect((await api.searchProjects())[0]!.members).toBeNull();
@@ -290,5 +290,81 @@ describe("projects, tags and fields", () => {
   it("validates field keys", async () => {
     api.signInAs(admin);
     await expect(api.createAttribute({ entity_type: "case", key: "Bad Key", label: "X", data_type: "text", choices: [], is_required: false })).rejects.toMatchObject({ kind: "validation" });
+  });
+});
+
+describe("review workflows, the board and removing fields", () => {
+  async function setup() {
+    api.signInAs(admin);
+    const flow = api.insertWorkflow();
+    const [triage, review] = flow.stepIds as [string, string];
+    const p = await api.createProject({ name: "Cardio", description: "", workflow: flow.id, tags: [], attributes: {} });
+    const c = await api.createCase({ ...blank, project: p.id, tags: [triage] });
+    return { flow, p, c, triage, review };
+  }
+
+  it("requires a usable workflow on projects", async () => {
+    api.signInAs(admin);
+    await expect(api.createProject({ name: "X", description: "", workflow: "", tags: [], attributes: {} })).rejects.toMatchObject({ fieldErrors: { workflow: ["Choose a review workflow."] } });
+    const plain = await api.createCategory({ name: "Plain", exclusive: false, restricted: false, applies_to_cases: true, applies_to_users: false, applies_to_projects: false });
+    await expect(api.createProject({ name: "X", description: "", workflow: plain.id, tags: [], attributes: {} })).rejects.toMatchObject({ kind: "validation" });
+    const empty = await api.createCategory({ name: "Empty", exclusive: true, restricted: false, applies_to_cases: true, applies_to_users: false, applies_to_projects: false });
+    await expect(api.createProject({ name: "X", description: "", workflow: empty.id, tags: [], attributes: {} })).rejects.toMatchObject({ fieldErrors: { workflow: [expect.stringMatching(/no active steps/)] } });
+  });
+
+  it("protects a workflow that projects use", async () => {
+    const { flow } = await setup();
+    await expect(api.updateCategory(flow.id, { exclusive: false })).rejects.toMatchObject({ code: "workflow_in_use" });
+    await expect(api.updateCategory(flow.id, { applies_to_cases: false, applies_to_users: true })).rejects.toMatchObject({ code: "workflow_in_use" });
+    for (const id of flow.stepIds.slice(0, -1)) await api.updateTag(id, { is_active: false });
+    await expect(api.updateTag(flow.stepIds.at(-1)!, { is_active: false })).rejects.toMatchObject({ code: "last_step" });
+  });
+
+  it("builds the board like the API", async () => {
+    const { p, c } = await setup();
+    await api.createCase({ ...blank, title: "Unsorted", project: p.id });
+    const board = await api.getBoard(p.id);
+    expect(board.columns.map((col) => col.step?.name ?? null)).toEqual([null, "Triage", "Clinical review", "Approved"]);
+    expect(board.columns[1]!.cases.map((x) => x.id)).toEqual([c.id]);
+    expect(board.columns[1]!.total).toBe(1);
+  });
+
+  it("moves cases with the same checks as the API", async () => {
+    const { c, review, triage } = await setup();
+    await expect(api.moveCase(c.id, review, c.version + 1)).rejects.toMatchObject({ code: "stale_version" });
+    const moved = await api.moveCase(c.id, review, c.version);
+    expect(moved.tags.map((t) => t.id)).toEqual([review]);
+    expect(moved.version).toBe(c.version + 1);
+    expect((await api.moveCase(c.id, review, moved.version)).version).toBe(moved.version);
+    const events = (await api.history("case", c.id)).slice(0, 2).map((e) => e.action);
+    expect(events.sort()).toEqual(["tagged", "untagged"]);
+    api.signInAs(reader);
+    await expect(api.moveCase(c.id, triage, moved.version)).rejects.toMatchObject({ kind: "forbidden" });
+    api.signInAs(creator);
+    const loose = await api.createCase(blank);
+    await expect(api.moveCase(loose.id, triage, loose.version)).rejects.toMatchObject({ fieldErrors: { step: ["Add the case to a project first."] } });
+    const other = api.insertWorkflow("Other", ["Elsewhere"]);
+    await expect(api.moveCase(c.id, other.stepIds[0]!, moved.version)).rejects.toMatchObject({ kind: "validation" });
+  });
+
+  it("lists everyone's latest cases", async () => {
+    api.signInAs(creator);
+    for (let n = 0; n < 30; n += 1) await api.createCase({ ...blank, title: `c${n}` });
+    api.signInAs(reader);
+    const latest = await api.latestCases();
+    expect(latest).toHaveLength(25);
+    expect(latest[0]!.title).toBe("c29");
+  });
+
+  it("deletes unused fields and retires used ones", async () => {
+    api.signInAs(admin);
+    const unused = await api.createAttribute({ entity_type: "case", key: "a", label: "A", data_type: "text", choices: [], is_required: false });
+    const used = await api.createAttribute({ entity_type: "case", key: "b", label: "B", data_type: "text", choices: [], is_required: false });
+    await api.createCase({ ...blank, attributes: { b: "x" } });
+    expect(await api.removeAttribute(unused.id)).toBe("deleted");
+    expect(await api.removeAttribute(used.id)).toBe("retired");
+    expect((await api.listAttributes("case")).map((d) => [d.key, d.is_active])).toEqual([["b", false]]);
+    api.signInAs(creator);
+    await expect(api.removeAttribute(used.id)).rejects.toMatchObject({ kind: "forbidden" });
   });
 });

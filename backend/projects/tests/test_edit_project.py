@@ -7,13 +7,14 @@ import pytest
 from core.exceptions import Conflict, NotFound, PermissionDenied, ValidationFailed
 from projects.services import create_project, edit_project
 from tagging.services import create_tag, tags_for
+from tagging.testing import review_workflow_id
 
 pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
 def project(admin):
-    return create_project(admin, name="Cardiology")
+    return create_project(admin, workflow=review_workflow_id(admin), name="Cardiology")
 
 
 def test_fields_and_tags(admin, project):

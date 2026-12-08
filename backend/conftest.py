@@ -10,6 +10,7 @@ from PIL import Image
 
 from accounts.models import Role
 from accounts.services.registration import create_user_record
+from tagging.testing import review_workflow
 
 PASSWORD = "correct-horse-battery-staple-42"
 _counter = itertools.count(1)
@@ -57,3 +58,8 @@ def image_bytes(fmt: str = "PNG", size=(300, 200), color=(10, 120, 110), **save_
 @pytest.fixture
 def png_bytes() -> bytes:
     return image_bytes()
+
+
+@pytest.fixture
+def workflow(admin):
+    return review_workflow(admin)

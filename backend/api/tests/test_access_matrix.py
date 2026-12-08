@@ -8,6 +8,7 @@ from api.urls import urlpatterns
 from cases.services import create_case
 from projects.services import create_project
 from tagging.services import create_category, create_tag
+from tagging.testing import review_workflow_id
 
 from .conftest import API, client_for
 
@@ -17,7 +18,7 @@ PUBLIC = {"meta", "schema", "auth-csrf", "auth-signup", "auth-login", "auth-logo
 
 @pytest.fixture
 def ids(admin, creator, reader):
-    project = create_project(admin, name="P")
+    project = create_project(admin, workflow=review_workflow_id(admin), name="P")
     category = create_category(admin, name="G")
     return {
         "case": create_case(creator, title="C").public_id,
@@ -77,13 +78,15 @@ READER_FORBIDDEN = [
     ("post", "tag-categories", {"name": "x"}),
     ("patch", "tag-category", {"name": "x"}),
     ("post", "attributes", {"entity_type": "case", "key": "k", "label": "l", "data_type": "text"}),
+    ("delete", "attribute", None),
+    ("post", "case-step", {"step": "TAG", "expected_version": 1}),
 ]
 
 # Admin-only writes a Creator must not make either.
 CREATOR_FORBIDDEN = [
     case
     for case in READER_FORBIDDEN
-    if case[1] not in {"cases", "case-tags", "case-tag", "tags"}
+    if case[1] not in {"cases", "case-tags", "case-tag", "case-step", "tags"}
     and not (case[1] == "case" and case[0] == "patch")
 ]
 
@@ -95,6 +98,8 @@ def by_name(name):
 def run(client, ids, method, name, body):
     if body and body.get("tag") == "TAG":
         body = {"tag": ids["tag"]}
+    if body and body.get("step") == "TAG":
+        body = {**body, "step": ids["tag"]}
     return getattr(client, method)(concrete_path(by_name(name), ids), body)
 
 

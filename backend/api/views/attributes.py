@@ -14,6 +14,7 @@ from ..serializers import (
     AttributeDefinitionListSerializer,
     AttributeDefinitionSerializer,
     AttributeDefinitionUpdateSerializer,
+    AttributeRemovedSerializer,
 )
 from .base import AthenaView, docs, query_bool, query_param, render, results, validated
 
@@ -89,3 +90,14 @@ class AttributeDetailView(AthenaView):
         data = validated(AttributeDefinitionUpdateSerializer, request)
         definition = attr_services.update_definition(self.actor(), public_id, data)
         return render(AttributeDefinitionSerializer, attribute_definition_dict(definition))
+
+    @docs(
+        summary="Remove a custom field (Admin). Unused fields are deleted; fields that "
+        "records hold values for are retired so the values and history are kept.",
+        responses={200: AttributeRemovedSerializer},
+        errors=(401, 403, 404),
+        tags=TAGS,
+    )
+    def delete(self, request, public_id: str):
+        outcome = attr_services.remove_definition(self.actor(), public_id)
+        return render(AttributeRemovedSerializer, {"outcome": outcome})

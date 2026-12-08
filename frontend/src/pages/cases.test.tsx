@@ -49,7 +49,7 @@ describe("case lifecycle", () => {
   it("creates, reads, updates and deletes a case", async () => {
     const world = makeWorld();
     signedIn(world, "admin");
-    const project = await world.api.createProject({ name: "Cardiology", description: "", tags: [], attributes: {} });
+    const project = await world.api.createProject({ name: "Cardiology", description: "", workflow: world.api.insertWorkflow().id, tags: [], attributes: {} });
     const review = await world.api.createCategory({ name: "Review", exclusive: true, restricted: false, applies_to_cases: true, applies_to_users: false, applies_to_projects: false });
     const triage = await world.api.createTag({ name: "Triage", category: review.id });
     const approved = await world.api.createTag({ name: "Approved", category: review.id });
@@ -188,7 +188,7 @@ describe("case lifecycle", () => {
   it("presets the project when created from a project page", async () => {
     const world = makeWorld();
     signedIn(world, "admin");
-    const p = await world.api.createProject({ name: "Oncology", description: "", tags: [], attributes: {} });
+    const p = await world.api.createProject({ name: "Oncology", description: "", workflow: world.api.insertWorkflow().id, tags: [], attributes: {} });
     renderApp(world.api, `/cases/new?project=${p.id}`);
     expect(await screen.findByLabelText("Project")).toHaveValue(p.id);
   });
@@ -198,12 +198,12 @@ describe("cases search page", () => {
   it("combines text, project, tag and assignee filters", async () => {
     const world = makeWorld();
     signedIn(world, "admin");
-    const p = await world.api.createProject({ name: "Cardio", description: "", tags: [], attributes: {} });
+    const p = await world.api.createProject({ name: "Cardio", description: "", workflow: world.api.insertWorkflow().id, tags: [], attributes: {} });
     const t = await world.api.createTag({ name: "Urgent" });
     await world.api.createCase({ ...blank, title: "Alpha match", project: p.id, tags: [t.id], assignee: world.reader.id });
     await world.api.createCase({ ...blank, title: "Alpha other" });
     const { user } = renderApp(world.api, "/cases");
-    expect(await screen.findByText("Search for cases")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Most recent cases" })).toBeInTheDocument();
     await user.type(screen.getByLabelText("Text or case id"), "alp");
     await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(3));
     await waitFor(() => expect(screen.getByLabelText("Tag")).toContainHTML("Urgent"));
@@ -213,5 +213,40 @@ describe("cases search page", () => {
     await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(2));
     expect(screen.getByRole("link", { name: "Alpha match" })).toBeInTheDocument();
     expect(locationText()).toContain(`project=${p.id}`);
+  });
+});
+
+describe("cases page before a search", () => {
+  it("lists the 25 most recently updated cases, newest first", async () => {
+    const world = makeWorld();
+    signedIn(world, "creator");
+    for (let n = 1; n <= 27; n += 1) await world.api.createCase({ ...blank, title: `Case number ${n}` });
+    renderApp(world.api, "/cases");
+    const table = await screen.findByRole("table", { name: "Most recent cases" });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(25);
+    expect(rows[0]).toHaveTextContent("Case number 27");
+    expect(rows[24]).toHaveTextContent("Case number 3");
+  });
+
+  it("goes back to the recent list when the search is cleared", async () => {
+    const world = makeWorld();
+    signedIn(world, "creator");
+    await world.api.createCase({ ...blank, title: "Alpha" });
+    await world.api.createCase({ ...blank, title: "Beta" });
+    const { user } = renderApp(world.api, "/cases");
+    await screen.findByRole("table", { name: "Most recent cases" });
+    await user.type(screen.getByLabelText("Text or case id"), "alp");
+    await screen.findByRole("table", { name: "Matching cases" });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Beta" })).toBeNull());
+    await user.clear(screen.getByLabelText("Text or case id"));
+    expect(await screen.findByRole("table", { name: "Most recent cases" })).toBeInTheDocument();
+  });
+
+  it("says when there are no cases at all", async () => {
+    const world = makeWorld();
+    signedIn(world, "reader");
+    renderApp(world.api, "/cases");
+    expect(await screen.findByText("No cases yet")).toBeInTheDocument();
   });
 });

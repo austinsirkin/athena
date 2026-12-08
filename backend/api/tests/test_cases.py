@@ -9,6 +9,7 @@ from cases.models import Case, CaseDeletionLog
 from cases.services import create_case
 from projects.services import create_project, update_project
 from tagging.services import create_category, create_tag
+from tagging.testing import review_workflow_id
 
 from .conftest import API
 
@@ -17,7 +18,7 @@ pytestmark = pytest.mark.django_db
 
 @pytest.fixture
 def project(admin):
-    return create_project(admin, name="Cardiology")
+    return create_project(admin, workflow=review_workflow_id(admin), name="Cardiology")
 
 
 @pytest.fixture

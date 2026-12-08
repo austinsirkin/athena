@@ -1,57 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 
-import { useApi } from "../api/ApiContext";
-import type { Project } from "../api/schemas";
 import { useAuth, useCurrentUser } from "../auth/AuthContext";
 import { isAdmin } from "../auth/roles";
 import { Avatar } from "../components/Avatar";
 import { Logo } from "../components/Logo";
 import { ROLE_LABELS } from "../lib/format";
-
-function ProjectSelector() {
-  const api = useApi();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    api.searchProjects().then(
-      (list) => active && setProjects(list),
-      () => active && setFailed(true),
-    );
-    return () => {
-      active = false;
-    };
-  }, [api]);
-
-  const match = /^\/projects\/([A-Z0-9]+)/.exec(location.pathname);
-  const current = match?.[1] ?? "";
-
-  return (
-    <div className="project-select">
-      <label htmlFor="top-project" className="visually-hidden">
-        Go to project
-      </label>
-      <select
-        id="top-project"
-        className="input input--dark"
-        value={projects?.some((p) => p.id === current) ? current : ""}
-        disabled={!projects}
-        onChange={(e) => e.target.value && navigate(`/projects/${e.target.value}`)}
-      >
-        <option value="">{failed ? "Projects unavailable" : projects ? "Select a project" : "Loading projects…"}</option>
-        {projects?.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
 
 function ProfileMenu() {
   const user = useCurrentUser();
@@ -121,7 +75,6 @@ export function TopNav() {
   return (
     <header className="top-nav">
       <Logo />
-      <ProjectSelector />
       <div className="top-nav__spacer" />
       <ProfileMenu />
     </header>

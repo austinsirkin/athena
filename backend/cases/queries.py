@@ -26,6 +26,7 @@ from tagging.services import get_tag
 from .models import Case, CaseAttributeValue, CaseTag
 
 DASHBOARD_LIMIT = 10
+LATEST_DEFAULT_LIMIT = 25
 SEARCH_DEFAULT_LIMIT = 20
 SEARCH_MAX_LIMIT = 100
 MAX_TAG_FILTERS = 10
@@ -40,6 +41,19 @@ def recent_cases_for_user(user: User, *, limit: int = DASHBOARD_LIMIT) -> list[C
         Case.objects.filter(Q(assignee=user) | Q(created_by=user))
         .select_related("project", "assignee")
         .order_by("-updated_at", "-id")[:limit]
+    )
+
+
+def latest_cases(*, limit: object = LATEST_DEFAULT_LIMIT) -> list[Case]:
+    """The cases page before anything is searched: the most recently updated
+    cases of everyone (every role may read every case)."""
+    try:
+        limit = int(limit)
+    except TypeError, ValueError:
+        limit = LATEST_DEFAULT_LIMIT
+    limit = max(1, min(limit, SEARCH_MAX_LIMIT))
+    return list(
+        Case.objects.select_related("project", "assignee").order_by("-updated_at", "-id")[:limit]
     )
 
 

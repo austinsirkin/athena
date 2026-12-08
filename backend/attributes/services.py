@@ -173,6 +173,28 @@ def update_definition(
     return definition
 
 
+def has_values(definition: AttributeDefinition) -> bool:
+    """True if any record holds a value for ``definition``."""
+    return value_model(definition.entity_type).objects.filter(definition=definition).exists()
+
+
+@transaction.atomic
+def remove_definition(actor: User, public_id: str) -> str:
+    """Remove a custom field (Admin). A field no record has a value for is
+    deleted for good, and its key can be reused. A field that holds values is
+    retired instead: it leaves every form and page, but the stored values and
+    the history that mentions them are kept. Returns "deleted" or "retired"."""
+    require_role(actor, Role.ADMIN)
+    definition = get_definition(public_id, for_update=True)
+    if has_values(definition):
+        if definition.is_active:
+            definition.is_active = False
+            definition.save(update_fields=["is_active", "updated_at"])
+        return "retired"
+    definition.delete()
+    return "deleted"
+
+
 def definitions_for(
     entity_type: object, *, include_inactive: bool = False
 ) -> list[AttributeDefinition]:

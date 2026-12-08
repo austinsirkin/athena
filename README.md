@@ -44,10 +44,16 @@ a detailed design document:
 - **Review steps.** An Admin creates a workflow (an exclusive tag category such
   as "Review") and names its ordered steps ("Triage", "Clinical review",
   "Approved"). A case is at exactly one step at a time; the database enforces it.
+- **Project boards.** Every project is assigned an existing review workflow.
+  The project page shows its cases as swim lanes, one per step; Creators and
+  Admins drag a card to another lane (or use its Move to menu) to change the
+  case's step, with permission checks, history and stale-edit protection.
+  Existing cases can be added to a project from its page.
 - **Status and history.** The case page shows the current step, tags and
   fields, and an append-only history of every change and who made it.
 - **Search.** Live search over case titles, descriptions and ids, and over
-  people by part of their name, while their names stay encrypted at rest.
+  people by part of their name, while their names stay encrypted at rest. The
+  cases page lists the 25 most recently updated cases until you search.
 - **Roles.** Reader (read), Creator (create and update cases), Admin
   (everything, including deleting cases, roles, projects, tags and custom
   fields). The first account to sign up becomes the Admin.
@@ -246,11 +252,14 @@ Port 443 on 127.0.0.1 must be free. To use another port, change `hostPort` in
 2. Under **Tags & review steps**, create a workflow (for example "Review")
    and add its steps in order. Add free tags such as "Urgent" if you want them.
 3. Under **Custom fields**, add any extra case fields (text, number, date,
-   choice, and so on).
-4. Create a project, then **Create case**. Pick the assignee, the first review
-   step, tags and custom field values.
-5. Open the case and choose **Update case** to move it to the next step. The
-   history at the bottom of the page records each change.
+   choice, and so on). **Remove** deletes a field nobody has filled in, or
+   retires one that records use, keeping their values.
+4. Create a project and choose its review workflow, then **Create case here**
+   (or **Add existing cases** to file cases you already have). Pick the
+   assignee, the first review step, tags and custom field values.
+5. On the project page, drag the case's card to the next step's lane, or open
+   the case and choose **Update case**. The history at the bottom of the case
+   page records each change.
 6. Under **Permissions** (account menu), promote other people to Creator or
    Admin. The last Admin cannot be demoted.
 
@@ -584,8 +593,8 @@ cloud storage.
 | Front end | `make test-frontend` | TypeScript type-check and Vitest: the API client and every failure mode, the mock API's business rules, validation, and every page against the real routes (see [docs/frontend.md](docs/frontend.md#tests)) |
 | Infrastructure | `make test-infra` | Backups: encrypted (no `PGDMP` header or plaintext marker in the file), checksum matches, decrypts only with the right key, full backup → drop → restore round trip, retention, the backup role cannot write, and bad configuration or a rejected login leaves no file behind. Renders the manifests and asserts security invariants (non-root, read-only root, no privilege escalation, pinned images, resources, probes, database not exposed, NetworkPolicy rules, secret references resolve, no secrets in git). Starts `athena_db` and checks start-up refuses missing TLS files and bad passwords, plaintext and certificate-less connections are rejected, superuser network login is rejected, the private key is installed owner-only, the app role is unprivileged and cannot reach other databases |
 | End to end | `make up && make smoke` | Against a running cluster: HTTPS on 127.0.0.1 with the certificate verified, plain HTTP and TLS 1.0/1.1 refused, `/readyz` reports the database and migrations OK, a labelled pod reaches the database and an unlabelled pod is blocked, every app database connection is TLS 1.3 with a client certificate, Secrets are encrypted in etcd, only 127.0.0.1:443 is published. Then forces a certificate renewal and checks the app and database serve the new certificates with no pod restarted, and backs up, drops a table, restores it and checks the data came back |
-| API | part of `make test-backend` | Every endpoint over HTTP: sign-up, sign-in, CSRF, lockout and rate limits, every role against every route, privacy of user fields, validation and conflict errors, optimistic concurrency, search, dashboard, review workflows, icons, the error shape, and that the committed OpenAPI schema matches the code |
-| Browser | `make e2e-browser` (after `make up`, on an empty database) | Drives the built UI in Chromium against the real API and database at https://127.0.0.1: first sign-up becomes Admin, wrong-password message, review workflow and steps, custom fields, project, two cases, live search by text and by id, moving a case to the next step with history, the stale-edit conflict, a second user signing up as Reader and being promoted, last-Admin protection, profile picture upload, delete, sign-out. Fails on any page error or API 5xx. Screenshots go to `.e2e/screenshots` |
+| API | part of `make test-backend` | Every endpoint over HTTP: sign-up, sign-in, CSRF, lockout and rate limits, every role against every route, privacy of user fields, validation and conflict errors, optimistic concurrency, search, dashboard, review workflows, project boards and moving cases between steps, removing custom fields, icons, the error shape, and that the committed OpenAPI schema matches the code |
+| Browser | `make e2e-browser` (after `make up`, on an empty database) | Drives the built UI in Chromium against the real API and database at https://127.0.0.1: first sign-up becomes Admin, wrong-password message, review workflow and steps, custom fields, a project on its review workflow, two cases, live search by text and by id, moving a case to the next step with history, the stale-edit conflict, the recent-cases list, adding existing cases from the project page, dragging cards between swim lanes (and the Move to menu) with the move in the case's history, removing an unused custom field and retiring a used one, a second user signing up as Reader and being promoted, last-Admin protection, profile picture upload, delete, sign-out. Fails on any page error or API 5xx. Screenshots go to `.e2e/screenshots` |
 | Shell scripts | `make test-scripts` | 119 bats tests. `gen-certs.sh`: every certificate has each extension once (the CA used to repeat basicConstraints on OpenSSL 1.1, which Kubernetes rejects), the chain verifies, names and modes are right, a broken CA from an older version is replaced. `cert-status.sh`: an invalid CA, a missing CA Secret, cert-manager down, pending certificates and any other Issuer message each produce a plain cause and fix. Checkout checks: a repository on a Windows drive is refused on WSL, `move-to-wsl.sh` copies it keeping branch and remote and leaving secrets behind, a checkout behind GitHub is flagged. Docker: which engine answered (Docker Desktop or one inside WSL) decides the cgroup v1 fix, a local engine hiding Docker Desktop is flagged, too little memory or CPU stops `make up`, the automatic plain-kind probe after a failure. `scripts/kind-cluster.sh`: the preflight (cgroup v1 on WSL2 and Linux, repository on a Windows drive and its override, Docker down, low limits as warnings); a failed create hides kubeadm's stack trace, names each known cause from the node's logs (unreadable encryption key, inotify, memory kill, disk full, slow etcd, etcd unreachable, API server never started) or shows the API server's own last error, saves the logs and cleans up. `scripts/setup-dev.sh`, with `uname`, `curl`, `docker`, `apt` and Homebrew stubbed: OS, distribution, WSL2/WSL1 and CPU detection; refusals for Git Bash, WSL1 and unknown systems; checksum mismatch, failed and unpinned downloads leave nothing behind; a suitable installed tool is kept, an old one replaced, a wrong version after install is an error; missing packages, no `sudo`, no Homebrew, old macOS make; the `PATH` block is written once and replaced in place; every Docker state (missing on WSL2 with and without Docker Desktop, no permission, too old, daemon stopped with the right fix for Docker Desktop, WSL2 with or without systemd, Linux and macOS); a repository under `/mnt/c` is flagged; usage errors and whole dry and real runs |
 | Lint | `make lint` | Ruff, ShellCheck on every shell script and the bats tests, and the OpenAPI drift check (`make openapi` regenerates the schema) |
 
@@ -652,9 +661,8 @@ installed.
   at a time per case, but there are no transition rules yet (any step can
   follow any other), and nothing yet blocks marking a case complete before it
   has been reviewed and approved. Both fit as service functions that inspect
-  the case's workflow tag (see [docs/data-model.md](docs/data-model.md#tags-and-workflows)).
-  The case page also has no one-click "next step" button yet; the API's
-  `POST cases/{id}/tags` is ready for it.
+  the case's workflow tag; every board move already goes through one such
+  function (see [docs/data-model.md](docs/data-model.md#tags-and-workflows)).
 - Email verification, password reset and password change (need an email
   service), and multi-factor sign-in.
 - Paging beyond the API's list limits (50 cases per search).

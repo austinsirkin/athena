@@ -49,6 +49,8 @@ const assert = require('assert');
     await page.click('button[type=submit]');
     await page.waitForSelector('text=Welcome back, Avery');
     await page.waitForSelector('text=Permissions');
+    // The top nav has no project dropdown; the left nav's Projects link is the way in.
+    assert.strictEqual(await page.locator('header.top-nav select').count(), 0);
   });
   await step('wrong-password message from API', async () => {
     const c2 = await browser.newContext(ctxOpts); const p2 = await c2.newPage();
@@ -96,9 +98,11 @@ const assert = require('assert');
     await page.click('text=New project');
     await page.getByLabel(/^Name/).fill('Cardiology');
     await page.getByLabel('Description').fill('Cardiac pharmacogenomic reviews.');
-    await page.getByLabel('Review').selectOption({ label: 'Not set' }).catch(() => {});
+    // Every project runs on a review workflow; its steps become the board's lanes.
+    await page.getByLabel(/^Review workflow/).selectOption({ label: 'Review (Triage → Clinical review → Approved)' });
     await page.getByRole('button', { name: 'Create project' }).click();
     await page.getByRole('heading', { name: 'Cardiology' }).waitFor();
+    for (const lane of ['Triage', 'Clinical review', 'Approved']) await page.getByRole('region', { name: lane }).waitFor();
   });
   let caseUrl;
   await step('create case', async () => {
@@ -169,6 +173,75 @@ const assert = require('assert');
     await page.screenshot({ path: `${out}/05-conflict.png` });
     await page.getByRole('button', { name: 'Reload case' }).click();
     await page.waitForFunction(() => document.querySelector('main input.input')?.value === 'Changed elsewhere');
+  });
+  await step('cases page lists the most recent cases before a search', async () => {
+    await page.locator('nav').getByRole('link', { name: 'All cases', exact: true }).click();
+    const recent = page.getByRole('table', { name: 'Most recent cases' });
+    await recent.waitFor();
+    assert.strictEqual(await recent.locator('tbody tr').count(), 2);
+    await page.screenshot({ path: `${out}/12-recent-cases.png` });
+  });
+  let projectUrl;
+  await step('add an existing case from the project page', async () => {
+    await page.click('nav >> text=+ Create case');
+    await page.getByLabel(/^Title/).fill('DPYD before fluoropyrimidine');
+    await page.getByRole('button', { name: 'Create case' }).click();
+    await page.getByRole('heading', { name: 'DPYD before fluoropyrimidine' }).waitFor();
+    await page.click('nav >> text=Projects');
+    await page.getByRole('link', { name: 'Cardiology' }).click();
+    await page.getByRole('region', { name: 'Triage' }).waitFor();
+    projectUrl = page.url();
+    await page.getByRole('button', { name: 'Add existing cases' }).click();
+    await page.getByLabel(/Find a case to add/).fill('dpyd');
+    await page.getByRole('button', { name: 'Add DPYD before fluoropyrimidine to Cardiology' }).click();
+    await page.waitForSelector('text=Added "DPYD before fluoropyrimidine" to Cardiology.');
+    await page.getByRole('region', { name: 'No step yet' }).getByRole('link', { name: 'DPYD before fluoropyrimidine' }).waitFor();
+    // A case filed nowhere yet: the second case was created without a project.
+    await page.getByLabel(/Find a case to add/).fill('clopidogrel');
+    await page.getByRole('button', { name: 'Add Clopidogrel response check to Cardiology' }).click();
+    await page.getByRole('region', { name: 'No step yet' }).getByRole('link', { name: 'Clopidogrel response check' }).waitFor();
+    await page.screenshot({ path: `${out}/13-add-cases.png`, fullPage: true });
+    await page.getByRole('button', { name: 'Done adding' }).click();
+  });
+  await step('drag cases between swim lanes', async () => {
+    const lane = (name) => page.getByRole('region', { name });
+    const card = (title) => page.locator('.board-card', { has: page.getByRole('link', { name: title, exact: true }) });
+    await card('Changed elsewhere').waitFor();
+    assert.strictEqual(await lane('Clinical review').locator('.board-card').count(), 1);
+    await card('DPYD before fluoropyrimidine').dragTo(lane('Triage'));
+    await page.waitForSelector('text=Moved "DPYD before fluoropyrimidine" to Triage.');
+    await lane('Triage').getByRole('link', { name: 'DPYD before fluoropyrimidine' }).waitFor();
+    await card('Changed elsewhere').dragTo(lane('Approved'));
+    await page.waitForSelector('text=Moved "Changed elsewhere" to Approved.');
+    await lane('Approved').getByRole('link', { name: 'Changed elsewhere' }).waitFor();
+    // The keyboard-friendly alternative to dragging.
+    await page.getByRole('combobox', { name: 'Move Clopidogrel response check to' }).selectOption({ label: 'Clinical review' });
+    await lane('Clinical review').getByRole('link', { name: 'Clopidogrel response check' }).waitFor();
+    await page.screenshot({ path: `${out}/14-board.png`, fullPage: true });
+    // The move is in the case's history.
+    await page.goto(caseUrl);
+    await page.waitForSelector('.history >> text=Approved');
+    await page.goto(projectUrl);
+    await lane('Approved').getByRole('link', { name: 'Changed elsewhere' }).waitFor();
+  });
+  await step('remove custom fields', async () => {
+    await page.click('text=Custom fields');
+    await page.locator('.new-field').getByLabel(/^Label/).fill('Temporary note');
+    await page.getByRole('button', { name: 'Add field' }).click();
+    const row = (key) => page.locator('.field-row', { has: page.locator('.mono', { hasText: new RegExp(`^${key}$`) }) });
+    await row('temporary_note').waitFor();
+    await row('temporary_note').getByRole('button', { name: 'Remove', exact: true }).click();
+    await row('temporary_note').getByRole('button', { name: 'Remove field' }).click();
+    await page.waitForSelector('text=Removed "Temporary note".');
+    assert.strictEqual(await row('temporary_note').count(), 0);
+    // A field cases hold values for is retired, keeping the values and history.
+    await row('dose_mg').getByRole('button', { name: 'Remove', exact: true }).click();
+    await row('dose_mg').getByRole('button', { name: 'Remove field' }).click();
+    await page.getByText('Removed "Dose (mg)" from every form and page', { exact: false }).waitFor();
+    await page.screenshot({ path: `${out}/15-remove-field.png`, fullPage: true });
+    await page.goto(caseUrl);
+    await page.getByRole('heading', { name: 'Changed elsewhere' }).waitFor();
+    assert.strictEqual(await page.locator('dt', { hasText: 'Dose (mg)' }).count(), 0);
   });
   await step('second user signs up as Reader; admin promotes', async () => {
     const c2 = await browser.newContext({ ...ctxOpts, viewport: { width: 1360, height: 860 } }); const p2 = await c2.newPage();

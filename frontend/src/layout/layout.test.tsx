@@ -64,23 +64,17 @@ describe("navigation by role", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("the project selector opens a project page", async () => {
+  it("has no project dropdown in the top nav; the left nav leads to projects", async () => {
     const world = makeWorld();
     signedIn(world, "admin");
-    const p = await world.api.createProject({ name: "Cardiology", description: "", tags: [], attributes: {} });
+    await world.api.createProject({ name: "Cardiology", description: "", workflow: world.api.insertWorkflow().id, tags: [], attributes: {} });
     const { user } = renderApp(world.api, "/");
-    const select = await screen.findByLabelText("Go to project");
-    await waitFor(() => expect(select).not.toBeDisabled());
-    await user.selectOptions(select, p.id);
+    await screen.findByRole("button", { name: /Account menu/ });
+    expect(screen.queryByLabelText("Go to project")).toBeNull();
+    expect(within(document.querySelector<HTMLElement>(".top-nav")!).queryByRole("combobox")).toBeNull();
+    await user.click(screen.getByRole("link", { name: "Projects" }));
+    await user.click(await screen.findByRole("link", { name: "Cardiology" }));
     expect(await screen.findByRole("heading", { name: "Cardiology" })).toBeInTheDocument();
-  });
-
-  it("says so when projects can't load", async () => {
-    const world = makeWorld();
-    signedIn(world, "reader");
-    vi.spyOn(world.api, "searchProjects").mockRejectedValue(new ApiError("server", "down"));
-    renderApp(world.api, "/");
-    expect(await screen.findByText("Projects unavailable")).toBeInTheDocument();
   });
 });
 

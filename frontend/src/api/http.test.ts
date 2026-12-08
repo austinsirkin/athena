@@ -160,9 +160,9 @@ describe("HttpApi", () => {
   });
 
   it("applies project tags with a follow-up PATCH because create takes none", async () => {
-    const project = { id: "P0000000001", name: "P", description: "", is_archived: false, created_at: "x", updated_at: "x", version: 1, members: [], tags: [], attributes: {} };
+    const project = { id: "P0000000001", name: "P", description: "", is_archived: false, workflow: { id: "G0000000001", name: "Review" }, created_at: "x", updated_at: "x", version: 1, members: [], tags: [], attributes: {} };
     const { api, fetchImpl } = client([json(project, 201), json({ ...project, version: 2, tags: [tag] })]);
-    const saved = await api.createProject({ name: "P", description: "", tags: ["T0000000001"], attributes: {} });
+    const saved = await api.createProject({ name: "P", description: "", workflow: "G0000000001", tags: ["T0000000001"], attributes: {} });
     expect(saved.tags).toHaveLength(1);
     expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]!.body))).not.toHaveProperty("tags");
     expect(JSON.parse(String(fetchImpl.mock.calls[1]![1]!.body))).toEqual({ tags: ["T0000000001"], expected_version: 1 });
@@ -178,5 +178,49 @@ describe("HttpApi", () => {
     expect(saved.avatar_version).toBe(2);
     expect(api.avatarUrl("U0000000001", 2)).toBe("/api/v1/users/U0000000001/avatar?v=2");
     expect(api.avatarUrl("U0000000001", null)).toBeNull();
+  });
+
+  it("moves a case with the step and the version it loaded", async () => {
+    const { api, fetchImpl } = client([json(caseBody)]);
+    await api.moveCase("C0000000001", "T0000000002", 3);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe("/api/v1/cases/C0000000001/step");
+    expect(init!.method).toBe("POST");
+    expect(JSON.parse(String(init!.body))).toEqual({ step: "T0000000002", expected_version: 3 });
+    expect((init!.headers as Record<string, string>)["X-CSRFToken"]).toBe("tok123");
+  });
+
+  it("validates the board, including the null no-step column", async () => {
+    const card = { ...caseBody, permissions: undefined };
+    const board = {
+      project: { id: "P0000000001", name: "P" },
+      workflow: { id: "G0000000001", name: "Review" },
+      columns: [
+        { step: null, total: 1, cases: [card] },
+        { step: { ...tag, id: "T0000000002", name: "Triage" }, total: 0, cases: [] },
+      ],
+    };
+    const { api, fetchImpl } = client([json(board)]);
+    const parsed = await api.getBoard("P0000000001");
+    expect(parsed.columns[0]!.step).toBeNull();
+    expect(parsed.columns[0]!.cases[0]!.version).toBe(3);
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/v1/projects/P0000000001/board");
+  });
+
+  it("rejects a board without its workflow as an invalid response", async () => {
+    const { api } = client([json({ project: { id: "P1", name: "P" }, columns: [] })]);
+    await expect(api.getBoard("P0000000001")).rejects.toMatchObject({ kind: "invalid_response" });
+  });
+
+  it("asks for the latest cases with a limit", async () => {
+    const { api, fetchImpl } = client([json({ results: [] })]);
+    await api.latestCases(25);
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/v1/cases/latest?limit=25");
+  });
+
+  it("returns how a custom field was removed", async () => {
+    const { api, fetchImpl } = client([json({ outcome: "retired" })]);
+    await expect(api.removeAttribute("A0000000001")).resolves.toBe("retired");
+    expect(fetchImpl.mock.calls[0]![1]!.method).toBe("DELETE");
   });
 });

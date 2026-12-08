@@ -40,8 +40,8 @@ export async function seedDemo(api: MockApi): Promise<void> {
   await api.createAttribute({ entity_type: "case", key: "priority", label: "Priority", data_type: "choice", choices: ["Low", "Medium", "High"], is_required: false });
   await api.createAttribute({ entity_type: "case", key: "due_date", label: "Due date", data_type: "date", choices: [], is_required: false });
 
-  const cardio = await api.createProject({ name: "Cardiology", description: "Cardiac pharmacogenomic reviews.", tags: [], attributes: {} });
-  const onc = await api.createProject({ name: "Oncology", description: "Tumour panel interpretations.", tags: [], attributes: {} });
+  const cardio = await api.createProject({ name: "Cardiology", description: "Cardiac pharmacogenomic reviews.", workflow: review.id, tags: [], attributes: {} });
+  const onc = await api.createProject({ name: "Oncology", description: "Tumour panel interpretations.", workflow: review.id, tags: [], attributes: {} });
   await api.addMember(cardio.id, admin.id);
   await api.addMember(cardio.id, creator.id);
   await api.addMember(onc.id, creator.id);
