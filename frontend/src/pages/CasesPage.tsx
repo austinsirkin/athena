@@ -6,7 +6,13 @@ import { EmptyState, ErrorState, Spinner } from "../components/Feedback";
 import { useAsync, useDebouncedValue } from "../lib/hooks";
 import { CaseTable } from "./CaseTable";
 
-/** Search by any combination of text, project, tag and assignee. */
+export const LATEST_LIMIT = 25;
+
+/**
+ * Search by any combination of text, project, tag and assignee. Until
+ * something is searched for, the page lists everyone's 25 most recently
+ * updated cases.
+ */
 export function CasesPage() {
   const api = useApi();
   const [params, setParams] = useSearchParams();
@@ -23,7 +29,7 @@ export function CasesPage() {
   const hasCriteria = Boolean(debouncedQ.trim() || project || tag || assignee);
   const results = useAsync(
     () =>
-      !hasCriteria ? Promise.resolve([]) : api.searchCases({
+      !hasCriteria ? api.latestCases(LATEST_LIMIT) : api.searchCases({
         q: debouncedQ || undefined,
         project: project || undefined,
         tag: tag ? [tag] : undefined,
@@ -80,9 +86,17 @@ export function CasesPage() {
         {results.state.status === "error" && <ErrorState error={results.state.error} message={results.state.message} onRetry={results.reload} />}
         {results.state.status === "success" &&
           (!hasCriteria ? (
-            <EmptyState title="Search for cases">
-              <p>Type a case id or text, or choose a project, tag or assignee.</p>
-            </EmptyState>
+            results.state.data.length ? (
+              <>
+                <h2>Most recent cases</h2>
+                <p className="muted">The {LATEST_LIMIT} most recently updated cases. Search or filter above to find others.</p>
+                <CaseTable cases={results.state.data} caption="Most recent cases" />
+              </>
+            ) : (
+              <EmptyState title="No cases yet">
+                <p>Cases appear here as soon as someone creates one.</p>
+              </EmptyState>
+            )
           ) : results.state.data.length ? (
             <CaseTable cases={results.state.data} caption="Matching cases" />
           ) : (

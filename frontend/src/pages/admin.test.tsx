@@ -195,6 +195,61 @@ describe("Custom fields", () => {
     expect(await screen.findByText(/No custom fields on users/)).toBeInTheDocument();
   });
 
+  it("removes an unused field for good", async () => {
+    const world = makeWorld();
+    signedIn(world, "admin");
+    await world.api.createAttribute({ entity_type: "case", key: "due_date", label: "Due date", data_type: "date", choices: [], is_required: false });
+    const { user } = renderApp(world.api, "/admin/fields");
+    const row = (await screen.findByText("due_date")).closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Remove field" }));
+    expect(await screen.findByText('Removed "Due date".')).toBeInTheDocument();
+    expect(await screen.findByText(/No custom fields on cases/)).toBeInTheDocument();
+    expect(await world.api.listAttributes("case")).toEqual([]);
+  });
+
+  it("retires a field that cases use, keeping their values, and can show it again", async () => {
+    const world = makeWorld();
+    signedIn(world, "admin");
+    await world.api.createAttribute({ entity_type: "case", key: "ward", label: "Ward", data_type: "text", choices: [], is_required: false });
+    await world.api.createCase({ title: "C", description: "", project: null, assignee: null, tags: [], attributes: { ward: "4B" } });
+    const { user } = renderApp(world.api, "/admin/fields");
+    const row = (await screen.findByText("ward")).closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Remove field" }));
+    expect(await screen.findByText(/those values and their history are kept/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("ward")).toBeNull());
+    await user.click(screen.getByLabelText("Show 1 retired field"));
+    const retired = (await screen.findByText("ward")).closest("li")!;
+    expect(within(retired).getByText("Retired")).toBeInTheDocument();
+    expect((await world.api.listAttributes("case"))[0]!.is_active).toBe(false);
+  });
+
+  it("cancelling a removal keeps the field", async () => {
+    const world = makeWorld();
+    signedIn(world, "admin");
+    await world.api.createAttribute({ entity_type: "case", key: "ward", label: "Ward", data_type: "text", choices: [], is_required: false });
+    const remove = vi.spyOn(world.api, "removeAttribute");
+    const { user } = renderApp(world.api, "/admin/fields");
+    const row = (await screen.findByText("ward")).closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(remove).not.toHaveBeenCalled();
+    expect(within(row).getByRole("button", { name: "Remove" })).toBeInTheDocument();
+  });
+
+  it("shows a removal failure on the row", async () => {
+    const world = makeWorld();
+    signedIn(world, "admin");
+    await world.api.createAttribute({ entity_type: "case", key: "ward", label: "Ward", data_type: "text", choices: [], is_required: false });
+    vi.spyOn(world.api, "removeAttribute").mockRejectedValue(new ApiError("forbidden", "You don't have permission to do that.", { status: 403 }));
+    const { user } = renderApp(world.api, "/admin/fields");
+    const row = (await screen.findByText("ward")).closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Remove" }));
+    await user.click(within(row).getByRole("button", { name: "Remove field" }));
+    expect(await within(row).findByText("You don't have permission to do that.")).toBeInTheDocument();
+  });
+
   it("makes keys and parses options", () => {
     expect(keyFromLabel("Due date")).toBe("due_date");
     expect(keyFromLabel("  Résumé #2 ")).toBe("resume_2");

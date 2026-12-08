@@ -34,6 +34,12 @@ export const projectRefSchema = z.object({
 });
 export type ProjectRef = z.infer<typeof projectRefSchema>;
 
+export const workflowRefSchema = z.object({
+  id: publicId,
+  name: z.string(),
+});
+export type WorkflowRef = z.infer<typeof workflowRefSchema>;
+
 export const categoryRefSchema = z.object({
   id: publicId,
   name: z.string(),
@@ -74,6 +80,15 @@ export const APPLIES_TO_KEY = {
 
 export function categoryAppliesTo(category: TagCategory, entity: EntityType): boolean {
   return category[APPLIES_TO_KEY[entity]] === true;
+}
+
+/**
+ * A review workflow is an exclusive category used on cases with at least one
+ * active step. Projects must pick one; its steps are the board's columns.
+ * Mirrors `projects.workflows.resolve_workflow` in the API.
+ */
+export function isReviewWorkflow(category: TagCategory): boolean {
+  return category.exclusive && category.applies_to_cases && category.tags.some((t) => t.is_active);
 }
 
 export const DATA_TYPES = ["text", "long_text", "number", "boolean", "date", "datetime", "choice"] as const;
@@ -154,6 +169,8 @@ export const caseSummarySchema = z.object({
   assignee: userRefSchema.nullable(),
   updated_at: timestamp,
   created_at: timestamp,
+  /** Sent with every case; the board uses it to move cards safely. */
+  version: z.number().int().positive(),
   tags: z.array(tagSchema).optional().default([]),
 });
 export type CaseSummary = z.infer<typeof caseSummarySchema>;
@@ -162,7 +179,6 @@ export const caseSchema = caseSummarySchema.extend({
   description: z.string(),
   created_by: userRefSchema,
   updated_by: userRefSchema,
-  version: z.number().int().positive(),
   attributes: attributesSchema,
   permissions: casePermissionsSchema.optional(),
 });
@@ -173,6 +189,7 @@ export const projectSchema = z.object({
   name: z.string(),
   description: z.string(),
   is_archived: z.boolean().optional().default(false),
+  workflow: workflowRefSchema,
   created_at: timestamp,
   updated_at: timestamp,
   version: z.number().int().positive(),
@@ -182,6 +199,24 @@ export const projectSchema = z.object({
   attributes: attributesSchema.optional().default({}),
 });
 export type Project = z.infer<typeof projectSchema>;
+
+export const boardColumnSchema = z.object({
+  /** null: cases that are not at any step of the workflow yet. */
+  step: tagSchema.nullable(),
+  total: z.number().int().nonnegative(),
+  cases: z.array(caseSummarySchema),
+});
+export type BoardColumn = z.infer<typeof boardColumnSchema>;
+
+export const boardSchema = z.object({
+  project: projectRefSchema,
+  workflow: workflowRefSchema,
+  columns: z.array(boardColumnSchema),
+});
+export type Board = z.infer<typeof boardSchema>;
+
+export const attributeRemovedSchema = z.object({ outcome: z.enum(["deleted", "retired"]) });
+export type AttributeRemoval = z.infer<typeof attributeRemovedSchema>["outcome"];
 
 export const auditEventSchema = z.object({
   action: z.string(),

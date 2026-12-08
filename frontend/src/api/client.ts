@@ -9,8 +9,10 @@
  */
 import type {
   AttributeDefinition,
+  AttributeRemoval,
   Attributes,
   AuditEvent,
+  Board,
   Case,
   CaseSummary,
   DataType,
@@ -72,6 +74,8 @@ export interface UserPatch {
 export interface ProjectInput {
   name: string;
   description: string;
+  /** Id of an existing review workflow (exclusive tag category used on cases). */
+  workflow: string;
   tags: string[];
   attributes: Attributes;
 }
@@ -126,10 +130,14 @@ export interface AthenaApi {
   // Cases
   searchCases(params: CaseSearchParams, signal?: AbortSignal): Promise<CaseSummary[]>;
   recentCases(): Promise<CaseSummary[]>;
+  /** Everyone's most recently updated cases (the cases page before a search). */
+  latestCases(limit?: number): Promise<CaseSummary[]>;
   getCase(id: string): Promise<Case>;
   createCase(input: CaseInput): Promise<Case>;
   updateCase(id: string, patch: CasePatch): Promise<Case>;
   deleteCase(id: string, expectedVersion?: number): Promise<void>;
+  /** Put a case at a step of its project's workflow (board drag and drop). */
+  moveCase(id: string, stepId: string, expectedVersion: number): Promise<Case>;
   history(entity: EntityType, id: string): Promise<AuditEvent[]>;
 
   // Users
@@ -149,6 +157,7 @@ export interface AthenaApi {
   createProject(input: ProjectInput): Promise<Project>;
   updateProject(id: string, patch: ProjectPatch): Promise<Project>;
   deleteProject(id: string): Promise<void>;
+  getBoard(projectId: string): Promise<Board>;
   addMember(projectId: string, userId: string): Promise<Project>;
   removeMember(projectId: string, userId: string): Promise<Project>;
 
@@ -164,4 +173,6 @@ export interface AthenaApi {
   listAttributes(entity: EntityType): Promise<AttributeDefinition[]>;
   createAttribute(input: AttributeInput): Promise<AttributeDefinition>;
   updateAttribute(id: string, patch: AttributePatch): Promise<AttributeDefinition>;
+  /** "deleted" when no record used the field, "retired" when values are kept. */
+  removeAttribute(id: string): Promise<AttributeRemoval>;
 }

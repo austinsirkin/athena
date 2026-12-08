@@ -144,6 +144,7 @@ describe("project pages", () => {
   it("lets Admins create, edit, manage members of and delete a project", async () => {
     const world = makeWorld();
     signedIn(world, "admin");
+    world.api.insertWorkflow();
     const { user } = renderApp(world.api, "/projects");
     await user.click(await screen.findByRole("link", { name: "New project" }));
     await user.click(await screen.findByRole("button", { name: "Create project" }));
@@ -176,7 +177,7 @@ describe("project pages", () => {
   it("explains why a project with cases can't be deleted", async () => {
     const world = makeWorld();
     signedIn(world, "admin");
-    const p = await world.api.createProject({ name: "Busy", description: "", tags: [], attributes: {} });
+    const p = await world.api.createProject({ name: "Busy", description: "", workflow: world.api.insertWorkflow().id, tags: [], attributes: {} });
     await world.api.createCase({ title: "In busy", description: "", project: p.id, assignee: null, tags: [], attributes: {} });
     const { user } = renderApp(world.api, `/projects/${p.id}`);
     expect(await screen.findByRole("link", { name: "In busy" })).toBeInTheDocument();
@@ -188,7 +189,7 @@ describe("project pages", () => {
   it("gives Readers a read-only project page", async () => {
     const world = makeWorld();
     signedIn(world, "admin");
-    const p = await world.api.createProject({ name: "Read me", description: "", tags: [], attributes: {} });
+    const p = await world.api.createProject({ name: "Read me", description: "", workflow: world.api.insertWorkflow().id, tags: [], attributes: {} });
     signedIn(world, "reader");
     renderApp(world.api, `/projects/${p.id}`);
     await screen.findByRole("heading", { name: "Read me" });

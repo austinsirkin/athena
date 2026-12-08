@@ -5,6 +5,7 @@ import { useApi } from "../api/ApiContext";
 import type { AttributeInput } from "../api/client";
 import { errorMessage, isApiError } from "../api/errors";
 import { DATA_TYPES, ENTITY_TYPES, type AttributeDefinition, type DataType, type EntityType } from "../api/schemas";
+import { ConfirmButton } from "../components/ConfirmButton";
 import { SelectField, TextField } from "../components/Field";
 import { EmptyState, ErrorState, Notice, Spinner } from "../components/Feedback";
 import { useAsync } from "../lib/hooks";
@@ -42,7 +43,7 @@ function firstFieldError(e: unknown): string {
   return errorMessage(e);
 }
 
-function FieldRow({ def, onChanged }: { def: AttributeDefinition; onChanged(): void }) {
+function FieldRow({ def, onChanged, onRemoved }: { def: AttributeDefinition; onChanged(): void; onRemoved(message: string): void }) {
   const api = useApi();
   const [label, setLabel] = useState(def.label);
   const [choices, setChoices] = useState(def.choices.join("\n"));
@@ -58,6 +59,22 @@ function FieldRow({ def, onChanged }: { def: AttributeDefinition; onChanged(): v
     } catch (e) {
       setError(firstFieldError(e));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await api.removeAttribute(def.id);
+      onRemoved(
+        outcome === "deleted"
+          ? `Removed "${def.label}".`
+          : `Removed "${def.label}" from every form and page. Records already hold values for it, so those values and their history are kept.`,
+      );
+    } catch (e) {
+      setError(firstFieldError(e));
       setBusy(false);
     }
   };
@@ -97,6 +114,8 @@ function FieldRow({ def, onChanged }: { def: AttributeDefinition; onChanged(): v
         >
           Save
         </button>
+        <span className="field-row__spacer" />
+        <ConfirmButton label="Remove" confirmLabel="Remove field" prompt={`Remove "${def.label}"?`} onConfirm={() => void remove()} busy={busy} small />
       </div>
       {error && <Notice kind="error">{error}</Notice>}
     </li>
@@ -214,6 +233,10 @@ export function FieldsAdminPage() {
   const api = useApi();
   const [entity, setEntity] = useState<EntityType>("case");
   const { state, reload } = useAsync(() => api.listAttributes(entity), [api, entity]);
+  const [showRetired, setShowRetired] = useState(false);
+  const [removed, setRemoved] = useState<string | null>(null);
+  const visible = state.status === "success" ? state.data.filter((d) => showRetired || d.is_active) : [];
+  const retiredCount = state.status === "success" ? state.data.filter((d) => !d.is_active).length : 0;
   return (
     <section className="page">
       <header className="page__header">
@@ -224,7 +247,17 @@ export function FieldsAdminPage() {
       </header>
       <div className="tabs" role="tablist" aria-label="Record type">
         {ENTITY_TYPES.map((e) => (
-          <button key={e} type="button" role="tab" aria-selected={entity === e} className={entity === e ? "tab is-active" : "tab"} onClick={() => setEntity(e)}>
+          <button
+            key={e}
+            type="button"
+            role="tab"
+            aria-selected={entity === e}
+            className={entity === e ? "tab is-active" : "tab"}
+            onClick={() => {
+              setEntity(e);
+              setRemoved(null);
+            }}
+          >
             {ENTITY_LABELS[e]}
           </button>
         ))}
@@ -232,16 +265,41 @@ export function FieldsAdminPage() {
       <div className="card" role="tabpanel">
         {state.status === "loading" && <Spinner label="Loading fields" />}
         {state.status === "error" && <ErrorState error={state.error} message={state.message} onRetry={reload} />}
-        {state.status === "success" &&
-          (state.data.length ? (
-            <ul className="field-rows">
-              {state.data.map((def) => (
-                <FieldRow key={`${def.id}-${def.label}-${def.choices.join()}`} def={def} onChanged={reload} />
-              ))}
-            </ul>
-          ) : (
-            <EmptyState title={`No custom fields on ${ENTITY_LABELS[entity].toLowerCase()} yet`} />
-          ))}
+        {removed && (
+          <Notice kind="success" focusOnShow>
+            {removed}
+          </Notice>
+        )}
+        {state.status === "success" && (
+          <>
+            {visible.length ? (
+              <ul className="field-rows">
+                {visible.map((def) => (
+                  <FieldRow
+                    key={`${def.id}-${def.label}-${def.choices.join()}-${def.is_active}`}
+                    def={def}
+                    onChanged={() => {
+                      setRemoved(null);
+                      reload();
+                    }}
+                    onRemoved={(message) => {
+                      setRemoved(message);
+                      reload();
+                    }}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <EmptyState title={`No custom fields on ${ENTITY_LABELS[entity].toLowerCase()} yet`} />
+            )}
+            {retiredCount > 0 && (
+              <label className="checkbox">
+                <input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />
+                Show {retiredCount} retired {retiredCount === 1 ? "field" : "fields"}
+              </label>
+            )}
+          </>
+        )}
         <NewFieldForm key={entity} entity={entity} onCreated={reload} />
       </div>
     </section>

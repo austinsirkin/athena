@@ -8,7 +8,9 @@ import type { AthenaApi, CaseSearchParams } from "./client";
 import { ApiError, fallbackMessage, kindForStatus, type FieldErrors } from "./errors";
 import {
   attributeDefinitionSchema,
+  attributeRemovedSchema,
   auditEventSchema,
+  boardSchema,
   caseSchema,
   caseSummarySchema,
   changedSchema,
@@ -180,6 +182,7 @@ export class HttpApi implements AthenaApi {
   searchCases = (params: CaseSearchParams, signal?: AbortSignal) =>
     this.list(caseSummarySchema, "cases", { query: { ...params }, signal });
   recentCases = () => this.list(caseSummarySchema, "cases/recent");
+  latestCases = (limit?: number) => this.list(caseSummarySchema, "cases/latest", { query: { limit } });
   getCase = (id: string) => this.json(caseSchema, `cases/${idSegment(id)}`);
   createCase: AthenaApi["createCase"] = (input) =>
     this.json(caseSchema, "cases", { method: "POST", body: input });
@@ -187,6 +190,11 @@ export class HttpApi implements AthenaApi {
     this.json(caseSchema, `cases/${idSegment(id)}`, { method: "PATCH", body: patch });
   deleteCase = (id: string, expectedVersion?: number) =>
     this.noContent(`cases/${idSegment(id)}`, { method: "DELETE", query: { expected_version: expectedVersion } });
+  moveCase = (id: string, stepId: string, expectedVersion: number) =>
+    this.json(caseSchema, `cases/${idSegment(id)}/step`, {
+      method: "POST",
+      body: { step: stepId, expected_version: expectedVersion },
+    });
   history = (entity: EntityType, id: string) =>
     this.list(auditEventSchema, `${HISTORY_PATH[entity]}/${idSegment(id)}/history`);
 
@@ -222,6 +230,7 @@ export class HttpApi implements AthenaApi {
   updateProject: AthenaApi["updateProject"] = (id, patch) =>
     this.json(projectSchema, `projects/${idSegment(id)}`, { method: "PATCH", body: patch });
   deleteProject = (id: string) => this.noContent(`projects/${idSegment(id)}`, { method: "DELETE" });
+  getBoard = (projectId: string) => this.json(boardSchema, `projects/${idSegment(projectId)}/board`);
   addMember = async (projectId: string, userId: string) => {
     await this.json(changedSchema, `projects/${idSegment(projectId)}/members/${idSegment(userId)}`, {
       method: "POST",
@@ -254,4 +263,6 @@ export class HttpApi implements AthenaApi {
     this.json(attributeDefinitionSchema, "attributes", { method: "POST", body: input });
   updateAttribute: AthenaApi["updateAttribute"] = (id, patch) =>
     this.json(attributeDefinitionSchema, `attributes/${idSegment(id)}`, { method: "PATCH", body: patch });
+  removeAttribute = async (id: string) =>
+    (await this.json(attributeRemovedSchema, `attributes/${idSegment(id)}`, { method: "DELETE" })).outcome;
 }
