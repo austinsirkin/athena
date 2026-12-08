@@ -5,13 +5,16 @@ from cases.services import create_case
 from core.exceptions import Conflict, NotFound, PermissionDenied, ValidationFailed
 from projects import services
 from projects.models import Project
+from tagging.testing import review_workflow_id
 
 pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
 def project(admin):
-    return services.create_project(admin, name="Cardiology", description="Heart team")
+    return services.create_project(
+        admin, workflow=review_workflow_id(admin), name="Cardiology", description="Heart team"
+    )
 
 
 def test_create_project(project, admin):
@@ -24,20 +27,20 @@ def test_create_project(project, admin):
 def test_only_admins_create_or_edit(request, role_fixture, project):
     actor = request.getfixturevalue(role_fixture)
     with pytest.raises(PermissionDenied):
-        services.create_project(actor, name="X")
+        services.create_project(actor, name="X", workflow="G0000000000")
     with pytest.raises(PermissionDenied):
         services.update_project(actor, project.public_id, {"name": "Y"})
 
 
 def test_names_unique_case_insensitively(admin, project):
     with pytest.raises(Conflict):
-        services.create_project(admin, name="CARDIOLOGY")
+        services.create_project(admin, workflow=review_workflow_id(admin), name="CARDIOLOGY")
 
 
 @pytest.mark.parametrize("name", ["", "   ", "x" * 121, None])
 def test_name_validation(admin, name):
     with pytest.raises(ValidationFailed):
-        services.create_project(admin, name=name)
+        services.create_project(admin, workflow=review_workflow_id(admin), name=name)
 
 
 def test_update_bumps_version_and_records_diff(admin, project):
@@ -95,7 +98,7 @@ def test_delete_only_when_empty(admin, project):
     create_case(admin, title="x", project=project.public_id)
     with pytest.raises(Conflict):
         services.delete_project(admin, project.public_id)
-    empty = services.create_project(admin, name="Empty")
+    empty = services.create_project(admin, workflow=review_workflow_id(admin), name="Empty")
     services.delete_project(admin, empty.public_id)
     assert not Project.objects.filter(public_id=empty.public_id).exists()
     assert AuditEvent.objects.filter(
@@ -104,7 +107,7 @@ def test_delete_only_when_empty(admin, project):
 
 
 def test_search_projects(admin, project):
-    services.create_project(admin, name="Neurology")
+    services.create_project(admin, workflow=review_workflow_id(admin), name="Neurology")
     assert [p.name for p in services.search_projects("olog")] == ["Cardiology", "Neurology"]
     assert [p.name for p in services.search_projects("ne")] == ["Neurology"]
     assert [p.name for p in services.search_projects(project.public_id.lower())] == ["Cardiology"]

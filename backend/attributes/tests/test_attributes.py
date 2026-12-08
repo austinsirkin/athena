@@ -221,3 +221,52 @@ def test_definitions_listing_and_lookup(admin, priority):
 def test_values_must_be_a_mapping(creator, case):
     with pytest.raises(ValidationFailed):
         services.set_attributes(creator, "case", case.public_id, ["priority"])
+
+
+# --- removing a field ----------------------------------------------------------------
+
+
+def test_unused_field_is_deleted_and_its_key_reusable(admin, priority):
+    assert services.remove_definition(admin, priority.public_id) == "deleted"
+    assert not AttributeDefinition.objects.filter(pk=priority.pk).exists()
+    again = services.define_attribute(
+        admin, entity_type="case", key="priority", label="Priority", data_type="text"
+    )
+    assert again.key == "priority"
+
+
+def test_field_with_values_is_retired_and_values_kept(admin, priority, case):
+    services.set_attributes(admin, "case", case.public_id, {"priority": "High"})
+    assert services.remove_definition(admin, priority.public_id) == "retired"
+    priority.refresh_from_db()
+    assert not priority.is_active
+    assert CaseAttributeValue.objects.filter(definition=priority, entity=case).exists()
+    assert services.read_values("case", case) == {}  # gone from pages and forms
+    assert priority not in services.definitions_for("case")
+
+
+def test_removing_a_retired_field_with_values_again_is_harmless(admin, priority, case):
+    services.set_attributes(admin, "case", case.public_id, {"priority": "Low"})
+    services.remove_definition(admin, priority.public_id)
+    assert services.remove_definition(admin, priority.public_id) == "retired"
+
+
+def test_user_field_values_are_checked_through_their_encrypted_table(admin, reader):
+    field = services.define_attribute(
+        admin, entity_type="user", key="pager", label="Pager", data_type="text"
+    )
+    services.set_attributes(admin, "user", reader.public_id, {"pager": "555"})
+    assert services.remove_definition(admin, field.public_id) == "retired"
+
+
+@pytest.mark.parametrize("role_fixture", ["creator", "reader"])
+def test_only_admins_remove_fields(request, role_fixture, priority):
+    with pytest.raises(PermissionDenied):
+        services.remove_definition(request.getfixturevalue(role_fixture), priority.public_id)
+    assert AttributeDefinition.objects.filter(pk=priority.pk).exists()
+
+
+@pytest.mark.parametrize("public_id", ["A0000000000", "nope", None])
+def test_removing_an_unknown_field_is_not_found(admin, public_id):
+    with pytest.raises(NotFound):
+        services.remove_definition(admin, public_id)

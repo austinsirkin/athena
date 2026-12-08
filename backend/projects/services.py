@@ -19,10 +19,11 @@ from core.registry import get_entity
 from core.text import clean_text, normalize_search_query
 
 from .models import Project, ProjectMembership
+from .workflows import resolve_workflow
 
 NAME_MAX_LENGTH = 120
 DESCRIPTION_MAX_LENGTH = 20000
-EDITABLE = ("name", "description", "is_archived")
+EDITABLE = ("name", "description", "is_archived", "workflow")
 
 
 def clean_name(raw: object) -> str:
@@ -34,7 +35,10 @@ def clean_description(raw: object) -> str:
 
 
 def snapshot(project: Project) -> dict:
-    return {f: getattr(project, f) for f in EDITABLE}
+    """Audit-friendly view of the editable fields (public ids, not row ids)."""
+    body = {f: getattr(project, f) for f in EDITABLE if f != "workflow"}
+    body["workflow"] = project.workflow.public_id if project.workflow_id else None
+    return body
 
 
 def _save(project: Project) -> None:
@@ -51,12 +55,20 @@ def get_project(public_id: str) -> Project:
 
 @transaction.atomic
 def create_project(
-    actor: User, *, name: object, description: object = "", attributes: Mapping | None = None
+    actor: User,
+    *,
+    name: object,
+    workflow: object,
+    description: object = "",
+    attributes: Mapping | None = None,
 ) -> Project:
+    """Every project runs on an existing review workflow (``workflow`` is the
+    tag category's public id); its steps become the project board's columns."""
     admin = require_role(actor, Role.ADMIN)
     project = Project(
         name=clean_name(name),
         description=clean_description(description),
+        workflow=resolve_workflow(workflow),
         created_by=admin,
         updated_by=admin,
     )
@@ -101,6 +113,8 @@ def update_project(
         if not isinstance(changes["is_archived"], bool):
             raise ValidationFailed.for_field("is_archived", "Must be true or false.")
         project.is_archived = changes["is_archived"]
+    if "workflow" in changes:
+        project.workflow = resolve_workflow(changes["workflow"])
     diff = diff_fields(before, snapshot(project))
     attr_changes = write_values(admin, EntityType.PROJECT, project, changes.get("attributes") or {})
     if not diff and not attr_changes:

@@ -315,6 +315,71 @@
                         "description": "Conflict: duplicate, stale version (code stale_version), or a rule such as last_admin."
                     }
                 }
+            },
+            "delete": {
+                "operationId": "attributes_destroy",
+                "description": "Signed-in, active users. ``write_permission`` (if set) applies to\nPOST/PUT/PATCH/DELETE on top of the base check.",
+                "summary": "Remove a custom field (Admin). Unused fields are deleted; fields that records hold values for are retired so the values and history are kept.",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "public_id",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "custom fields"
+                ],
+                "security": [
+                    {
+                        "sessionAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AttributeRemoved"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Not signed in."
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Signed in but not allowed (role too low, deactivated, or CSRF failure)."
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "No such record."
+                    }
+                }
             }
         },
         "/api/v1/auth/csrf": {
@@ -1056,6 +1121,103 @@
                 }
             }
         },
+        "/api/v1/cases/{public_id}/step": {
+            "post": {
+                "operationId": "cases_step_create",
+                "description": "Signed-in, active users. ``write_permission`` (if set) applies to\nPOST/PUT/PATCH/DELETE on top of the base check.",
+                "summary": "Move a case to a step of its project's review workflow (board drag and drop)",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "public_id",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "cases"
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/CaseMoveRequest"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "security": [
+                    {
+                        "sessionAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CaseDetail"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Invalid input (see field_errors)."
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Not signed in."
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Signed in but not allowed (role too low, deactivated, or CSRF failure)."
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "No such record."
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Conflict: duplicate, stale version (code stale_version), or a rule such as last_admin."
+                    }
+                }
+            }
+        },
         "/api/v1/cases/{public_id}/tags": {
             "post": {
                 "operationId": "cases_tags_create",
@@ -1247,6 +1409,63 @@
                             "application/json": {
                                 "schema": {
                                     "$ref": "#/components/schemas/DeletionList"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Not signed in."
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Signed in but not allowed (role too low, deactivated, or CSRF failure)."
+                    }
+                }
+            }
+        },
+        "/api/v1/cases/latest": {
+            "get": {
+                "operationId": "cases_latest_retrieve",
+                "description": "Signed-in, active users. ``write_permission`` (if set) applies to\nPOST/PUT/PATCH/DELETE on top of the base check.",
+                "summary": "The most recently updated cases of everyone (cases page before a search)",
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "1-100, default 25."
+                    }
+                ],
+                "tags": [
+                    "cases"
+                ],
+                "security": [
+                    {
+                        "sessionAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CaseList"
                                 }
                             }
                         },
@@ -1727,6 +1946,81 @@
                             }
                         },
                         "description": "Conflict: duplicate, stale version (code stale_version), or a rule such as last_admin."
+                    }
+                }
+            }
+        },
+        "/api/v1/projects/{public_id}/board": {
+            "get": {
+                "operationId": "projects_board_retrieve",
+                "description": "Signed-in, active users. ``write_permission`` (if set) applies to\nPOST/PUT/PATCH/DELETE on top of the base check.",
+                "summary": "The project's cases in one column per review step (swim lanes)",
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "per_column",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "Cases per column, 1-200, default 50."
+                    },
+                    {
+                        "in": "path",
+                        "name": "public_id",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "projects"
+                ],
+                "security": [
+                    {
+                        "sessionAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Board"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Not signed in."
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Signed in but not allowed (role too low, deactivated, or CSRF failure)."
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "No such record."
                     }
                 }
             }
@@ -3775,6 +4069,22 @@
                     "results"
                 ]
             },
+            "AttributeRemoved": {
+                "type": "object",
+                "properties": {
+                    "outcome": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/OutcomeEnum"
+                            }
+                        ],
+                        "description": "deleted: no record used the field. retired: records hold values, so they are kept and the field is hidden from forms and pages.\n\n* `deleted` - deleted\n* `retired` - retired"
+                    }
+                },
+                "required": [
+                    "outcome"
+                ]
+            },
             "AvatarUploadRequest": {
                 "type": "object",
                 "properties": {
@@ -3786,6 +4096,57 @@
                 },
                 "required": [
                     "image"
+                ]
+            },
+            "Board": {
+                "type": "object",
+                "properties": {
+                    "project": {
+                        "$ref": "#/components/schemas/ProjectRef"
+                    },
+                    "workflow": {
+                        "$ref": "#/components/schemas/WorkflowRef"
+                    },
+                    "columns": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/BoardColumn"
+                        }
+                    }
+                },
+                "required": [
+                    "columns",
+                    "project",
+                    "workflow"
+                ]
+            },
+            "BoardColumn": {
+                "type": "object",
+                "properties": {
+                    "step": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/Tag"
+                            }
+                        ],
+                        "nullable": true,
+                        "description": "null: cases not at any step yet."
+                    },
+                    "total": {
+                        "type": "integer",
+                        "description": "Cases in this column; ``cases`` holds the newest of them."
+                    },
+                    "cases": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/Case"
+                        }
+                    }
+                },
+                "required": [
+                    "cases",
+                    "step",
+                    "total"
                 ]
             },
             "Case": {
@@ -3990,6 +4351,26 @@
                 },
                 "required": [
                     "results"
+                ]
+            },
+            "CaseMoveRequest": {
+                "type": "object",
+                "description": "Rejects unknown keys instead of silently ignoring them.",
+                "properties": {
+                    "step": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Id of a step (tag) of the project's review workflow."
+                    },
+                    "expected_version": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "The case version you loaded."
+                    }
+                },
+                "required": [
+                    "expected_version",
+                    "step"
                 ]
             },
             "CasePermissions": {
@@ -4373,6 +4754,14 @@
                     "version"
                 ]
             },
+            "OutcomeEnum": {
+                "enum": [
+                    "deleted",
+                    "retired"
+                ],
+                "type": "string",
+                "description": "* `deleted` - deleted\n* `retired` - retired"
+            },
             "PatchedAttributeDefinitionUpdateRequest": {
                 "type": "object",
                 "description": "Rejects unknown keys instead of silently ignoring them.",
@@ -4496,6 +4885,10 @@
                     "is_archived": {
                         "type": "boolean"
                     },
+                    "workflow": {
+                        "type": "string",
+                        "minLength": 1
+                    },
                     "attributes": {
                         "type": "object",
                         "additionalProperties": {
@@ -4597,6 +4990,14 @@
                     "is_archived": {
                         "type": "boolean"
                     },
+                    "workflow": {
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/WorkflowRef"
+                            }
+                        ],
+                        "description": "The review workflow (tag category) whose steps are the board's columns."
+                    },
                     "created_at": {
                         "type": "string",
                         "format": "date-time"
@@ -4633,7 +5034,8 @@
                     "name",
                     "tags",
                     "updated_at",
-                    "version"
+                    "version",
+                    "workflow"
                 ]
             },
             "ProjectCreateRequest": {
@@ -4643,6 +5045,11 @@
                     "name": {
                         "type": "string",
                         "minLength": 1
+                    },
+                    "workflow": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Id of an existing review workflow: an exclusive tag category used on cases."
                     },
                     "description": {
                         "type": "string"
@@ -4655,7 +5062,8 @@
                     }
                 },
                 "required": [
-                    "name"
+                    "name",
+                    "workflow"
                 ]
             },
             "ProjectList": {
@@ -4914,6 +5322,21 @@
                 ]
             },
             "UserRef": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "name"
+                ]
+            },
+            "WorkflowRef": {
                 "type": "object",
                 "properties": {
                     "id": {

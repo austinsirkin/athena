@@ -7,13 +7,14 @@ from cases.models import Case, CaseAttributeValue, CaseDeletionLog, CaseTag
 from core.exceptions import Conflict, NotFound, PermissionDenied, ValidationFailed
 from projects.services import create_project, update_project
 from tagging.services import create_tag
+from tagging.testing import review_workflow_id
 
 pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
 def project(admin):
-    return create_project(admin, name="Cardiology")
+    return create_project(admin, workflow=review_workflow_id(admin), name="Cardiology")
 
 
 # --- create ---------------------------------------------------------------------------

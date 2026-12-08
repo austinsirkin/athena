@@ -9,11 +9,13 @@ from accounts.models import User
 from audit.services import history
 from core.entities import EntityType
 from projects import services as project_services
+from projects.board import COLUMN_DEFAULT_LIMIT, COLUMN_MAX_LIMIT, project_board
 from tagging.services import tags_for
 
 from ..permissions import AdminOnly
-from ..presenters import bulk_attributes, event_dict, project_dict, project_list
+from ..presenters import board_dict, bulk_attributes, event_dict, project_dict, project_list
 from ..serializers import (
+    BoardSerializer,
     ChangedSerializer,
     EventListSerializer,
     ProjectCreateSerializer,
@@ -78,6 +80,7 @@ class ProjectsView(AthenaView):
         project = project_services.create_project(
             self.actor(),
             name=data["name"],
+            workflow=data["workflow"],
             description=data.get("description", ""),
             attributes=data.get("attributes"),
         )
@@ -161,3 +164,25 @@ class ProjectHistoryView(AthenaView):
         limit = query_int(request, "limit", 100, low=1, high=500)
         events = history(EntityType.PROJECT, project.public_id, limit=limit)
         return results(EventListSerializer, [event_dict(e) for e in events])
+
+
+class ProjectBoardView(AthenaView):
+    @docs(
+        summary="The project's cases in one column per review step (swim lanes)",
+        parameters=[
+            query_param(
+                "per_column",
+                f"Cases per column, 1-{COLUMN_MAX_LIMIT}, default {COLUMN_DEFAULT_LIMIT}.",
+                type_=int,
+            )
+        ],
+        responses={200: BoardSerializer},
+        errors=(401, 403, 404),
+        tags=TAGS,
+    )
+    def get(self, request, public_id: str):
+        project = project_services.get_project(public_id)
+        per_column = query_int(
+            request, "per_column", COLUMN_DEFAULT_LIMIT, low=1, high=COLUMN_MAX_LIMIT
+        )
+        return render(BoardSerializer, board_dict(project_board(project, per_column=per_column)))

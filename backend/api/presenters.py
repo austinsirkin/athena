@@ -56,6 +56,10 @@ def project_ref(project) -> dict | None:
     return {"id": project.public_id, "name": project.name}
 
 
+def workflow_ref(category: TagCategory) -> dict:
+    return {"id": category.public_id, "name": category.name}
+
+
 def category_ref(category: TagCategory | None) -> dict | None:
     if category is None:
         return None
@@ -278,6 +282,7 @@ def project_dict(
         "name": project.name,
         "description": project.description,
         "is_archived": project.is_archived,
+        "workflow": workflow_ref(project.workflow),
         "created_at": iso(project.created_at),
         "updated_at": iso(project.updated_at),
         "version": project.version,
@@ -292,6 +297,7 @@ def project_dict(
 
 def project_list(projects: Sequence) -> list[dict]:
     projects = list(projects)
+    prefetch_related_objects(projects, "workflow")
     tags = bulk_tags(EntityType.PROJECT, projects)
     attributes = bulk_attributes(EntityType.PROJECT, projects)
     return [project_dict(p, tags=tags[p.pk], attributes=attributes[p.pk]) for p in projects]
@@ -307,4 +313,30 @@ def event_dict(event: AuditEvent) -> dict:
         "occurred_at": iso(event.occurred_at),
         "version": event.entity_version,
         "changes": event.changes,
+    }
+
+
+# --- project board --------------------------------------------------------------------
+
+
+def board_dict(board) -> dict:
+    """``projects.board.Board`` as the API shape; tags and custom fields of
+    every card are loaded in bulk."""
+    every_case = [c for column in board.columns for c in column.cases]
+    tags = bulk_tags(EntityType.CASE, every_case)
+    attributes = bulk_attributes(EntityType.CASE, every_case)
+    prefetch_related_objects(every_case, "created_by", "updated_by")
+    return {
+        "project": project_ref(board.project),
+        "workflow": workflow_ref(board.workflow),
+        "columns": [
+            {
+                "step": tag_dict(column.step) if column.step else None,
+                "total": column.total,
+                "cases": [
+                    case_dict(c, tags=tags[c.pk], attributes=attributes[c.pk]) for c in column.cases
+                ],
+            }
+            for column in board.columns
+        ],
     }

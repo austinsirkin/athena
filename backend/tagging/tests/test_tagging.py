@@ -7,6 +7,7 @@ from cases.services import create_case
 from core.exceptions import Conflict, NotFound, PermissionDenied, ValidationFailed
 from projects.services import create_project
 from tagging import services as tags
+from tagging.testing import review_workflow_id
 
 pytestmark = pytest.mark.django_db
 
@@ -144,7 +145,7 @@ def test_readers_cannot_tag_cases(reader, creator, case):
 
 def test_users_and_projects_are_tagged_by_admins_only(admin, creator, reader):
     tag = tags.create_tag(admin, name="On call")
-    project = create_project(admin, name="Cardiology")
+    project = create_project(admin, workflow=review_workflow_id(admin), name="Cardiology")
     with pytest.raises(PermissionDenied):
         tags.apply_tag(creator, "user", reader.public_id, tag.public_id)
     assert tags.apply_tag(admin, "user", reader.public_id, tag.public_id)

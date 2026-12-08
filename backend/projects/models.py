@@ -17,6 +17,12 @@ class Project(models.Model):
     name = models.CharField(max_length=120)
     description = models.TextField(blank=True, default="", max_length=20000)
     is_archived = models.BooleanField(default=False)
+    # The review workflow whose steps are this project's board columns: an
+    # exclusive tag category that applies to cases. Required; PROTECT keeps a
+    # workflow from disappearing under a project.
+    workflow = models.ForeignKey(
+        "tagging.TagCategory", on_delete=models.PROTECT, related_name="projects"
+    )
     members = models.ManyToManyField(
         settings.AUTH_USER_MODEL,
         through="ProjectMembership",

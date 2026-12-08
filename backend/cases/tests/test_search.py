@@ -6,6 +6,7 @@ from cases.services import create_case, update_case
 from core.exceptions import NotFound
 from projects.services import create_project
 from tagging.services import create_tag
+from tagging.testing import review_workflow_id
 
 pytestmark = pytest.mark.django_db
 
@@ -13,7 +14,7 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def world(admin, creator, reader):
     define_attribute(admin, entity_type="case", key="ward", label="Ward", data_type="text")
-    project = create_project(admin, name="Cardiology")
+    project = create_project(admin, workflow=review_workflow_id(admin), name="Cardiology")
     urgent, peds = create_tag(admin, name="Urgent"), create_tag(admin, name="Pediatrics")
     cases = {
         "chest": create_case(
@@ -153,3 +154,26 @@ def test_id_prefix_detection():
     assert not queries.looks_like_id_prefix("c")
     assert not queries.looks_like_id_prefix("clinic")  # I and L are not in the id alphabet
     assert not queries.looks_like_id_prefix("p7k")  # project prefix, not a case
+
+
+# --- latest cases (the cases page before a search) -----------------------------------
+
+
+def test_latest_cases_are_everyones_newest_first(creator, admin):
+    first = create_case(creator, title="first")
+    second = create_case(admin, title="second")
+    assert [c.public_id for c in queries.latest_cases()][:2] == [second.public_id, first.public_id]
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(1, 1), (0, 1), ("x", 3), (None, 3), (500, 3)])
+def test_latest_cases_limit_is_clamped(creator, limit, expected):
+    for n in range(3):
+        create_case(creator, title=f"c{n}")
+    assert len(queries.latest_cases(limit=limit)) == expected
+
+
+def test_latest_cases_default_is_25(creator):
+    for n in range(queries.LATEST_DEFAULT_LIMIT + 2):
+        create_case(creator, title=f"c{n}")
+    assert queries.LATEST_DEFAULT_LIMIT == 25
+    assert len(queries.latest_cases()) == 25

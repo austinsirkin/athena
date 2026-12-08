@@ -19,8 +19,10 @@ urlpatterns = [
     # cases
     path("cases", cases.CasesView.as_view(), name="cases"),
     path("cases/recent", cases.RecentCasesView.as_view(), name="cases-recent"),
+    path("cases/latest", cases.LatestCasesView.as_view(), name="cases-latest"),
     path("cases/deleted", cases.DeletedCasesView.as_view(), name="cases-deleted"),
     path("cases/<str:public_id>", cases.CaseDetailView.as_view(), name="case"),
+    path("cases/<str:public_id>/step", cases.CaseStepView.as_view(), name="case-step"),
     path("cases/<str:public_id>/history", cases.CaseHistoryView.as_view(), name="case-history"),
     path("cases/<str:public_id>/tags", tags.CaseTagView.as_view(), name="case-tags"),
     path("cases/<str:public_id>/tags/<str:tag_id>", tags.CaseUntagView.as_view(), name="case-tag"),
@@ -37,6 +39,9 @@ urlpatterns = [
     # projects
     path("projects", projects.ProjectsView.as_view(), name="projects"),
     path("projects/<str:public_id>", projects.ProjectDetailView.as_view(), name="project"),
+    path(
+        "projects/<str:public_id>/board", projects.ProjectBoardView.as_view(), name="project-board"
+    ),
     path(
         "projects/<str:public_id>/history",
         projects.ProjectHistoryView.as_view(),

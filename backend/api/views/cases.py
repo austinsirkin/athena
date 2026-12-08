@@ -7,6 +7,7 @@ from rest_framework.response import Response
 
 from cases import queries
 from cases import services as case_services
+from cases.workflow import move_case_to_step
 from core.entities import EntityType
 from core.exceptions import NotFound
 from core.ids import is_valid_public_id
@@ -18,6 +19,7 @@ from ..serializers import (
     CaseCreateSerializer,
     CaseDetailSerializer,
     CaseListSerializer,
+    CaseMoveSerializer,
     CaseUpdateSerializer,
     DeletionListSerializer,
     EventListSerializer,
@@ -95,6 +97,44 @@ class RecentCasesView(AthenaView):
     )
     def get(self, request):
         return results(CaseListSerializer, case_list(queries.recent_cases_for_user(self.actor())))
+
+
+class LatestCasesView(AthenaView):
+    @docs(
+        summary="The most recently updated cases of everyone (cases page before a search)",
+        parameters=[
+            query_param(
+                "limit",
+                f"1-{queries.SEARCH_MAX_LIMIT}, default {queries.LATEST_DEFAULT_LIMIT}.",
+                type_=int,
+            )
+        ],
+        responses={200: CaseListSerializer},
+        tags=TAGS,
+    )
+    def get(self, request):
+        limit = query_int(
+            request, "limit", queries.LATEST_DEFAULT_LIMIT, low=1, high=queries.SEARCH_MAX_LIMIT
+        )
+        return results(CaseListSerializer, case_list(queries.latest_cases(limit=limit)))
+
+
+class CaseStepView(AthenaView):
+    permission_classes = [CreatorOrAbove]
+
+    @docs(
+        summary="Move a case to a step of its project's review workflow (board drag and drop)",
+        request=CaseMoveSerializer,
+        responses={200: CaseDetailSerializer},
+        errors=(400, 401, 403, 404, 409),
+        tags=TAGS,
+    )
+    def post(self, request, public_id: str):
+        data = validated(CaseMoveSerializer, request)
+        move_case_to_step(
+            self.actor(), public_id, data["step"], expected_version=data["expected_version"]
+        )
+        return case_response(case_services.get_case(public_id), self.actor())
 
 
 class CaseDetailView(AthenaView):

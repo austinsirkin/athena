@@ -246,11 +246,19 @@ class EventListSerializer(s.Serializer):
 # --- projects -------------------------------------------------------------------------
 
 
+class WorkflowRefSerializer(s.Serializer):
+    id = s.CharField()
+    name = s.CharField()
+
+
 class ProjectSerializer(s.Serializer):
     id = s.CharField()
     name = s.CharField()
     description = s.CharField(allow_blank=True)
     is_archived = s.BooleanField()
+    workflow = WorkflowRefSerializer(
+        help_text="The review workflow (tag category) whose steps are the board's columns."
+    )
     created_at = s.DateTimeField()
     updated_at = s.DateTimeField()
     version = s.IntegerField()
@@ -265,6 +273,9 @@ class ProjectListSerializer(s.Serializer):
 
 class ProjectCreateSerializer(StrictSerializer):
     name = s.CharField(trim_whitespace=False)
+    workflow = s.CharField(
+        help_text="Id of an existing review workflow: an exclusive tag category used on cases."
+    )
     description = s.CharField(required=False, allow_blank=True, trim_whitespace=False)
     attributes = s.DictField(child=s.JSONField(allow_null=True), required=False)
 
@@ -274,8 +285,26 @@ class ProjectUpdateSerializer(StrictSerializer):
     name = s.CharField(required=False, trim_whitespace=False)
     description = s.CharField(required=False, allow_blank=True, trim_whitespace=False)
     is_archived = s.BooleanField(required=False)
+    workflow = s.CharField(required=False)
     attributes = s.DictField(child=s.JSONField(allow_null=True), required=False)
     tags = s.ListField(child=s.CharField(), required=False, max_length=50)
+
+
+class BoardColumnSerializer(s.Serializer):
+    step = TagSerializer(allow_null=True, help_text="null: cases not at any step yet.")
+    total = s.IntegerField(help_text="Cases in this column; ``cases`` holds the newest of them.")
+    cases = CaseSerializer(many=True)
+
+
+class BoardSerializer(s.Serializer):
+    project = ProjectRefSerializer()
+    workflow = WorkflowRefSerializer()
+    columns = BoardColumnSerializer(many=True)
+
+
+class CaseMoveSerializer(StrictSerializer):
+    step = s.CharField(help_text="Id of a step (tag) of the project's review workflow.")
+    expected_version = s.IntegerField(min_value=1, help_text="The case version you loaded.")
 
 
 class ChangedSerializer(s.Serializer):
@@ -375,6 +404,14 @@ class AttributeDefinitionUpdateSerializer(StrictSerializer):
     is_required = s.BooleanField(required=False)
     is_active = s.BooleanField(required=False)
     position = s.IntegerField(required=False, min_value=0)
+
+
+class AttributeRemovedSerializer(s.Serializer):
+    outcome = s.ChoiceField(
+        choices=["deleted", "retired"],
+        help_text="deleted: no record used the field. retired: records hold values, "
+        "so they are kept and the field is hidden from forms and pages.",
+    )
 
 
 class AvatarUploadSerializer(s.Serializer):
