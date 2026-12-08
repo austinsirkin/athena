@@ -31,11 +31,17 @@ export function describeAction(event: AuditEvent): string {
   const name = typeof event.changes.name === "string" ? event.changes.name : null;
   if (event.action === "tagged" && name) return `added tag ${name}`;
   if (event.action === "untagged" && name) return `removed tag ${name}`;
+  if (event.action === "attribute_cleared" && typeof event.changes.field_removed === "string")
+    return `custom field ${event.changes.field_removed} removed`;
   return event.action.replace(/_/g, " ");
 }
 
 /** Lines to show under an event; tag events are fully described by their summary. */
 export function changeLines(event: AuditEvent): ChangeLine[] {
   if ((event.action === "tagged" || event.action === "untagged") && typeof event.changes.name === "string") return [];
+  if (event.action === "attribute_cleared" && typeof event.changes.field_removed === "string") {
+    const { field_removed: _removed, ...rest } = event.changes;
+    return describeChanges(rest);
+  }
   return describeChanges(event.changes);
 }

@@ -6,6 +6,7 @@ from rest_framework import status
 
 from attributes import services as attr_services
 from core.entities import EntityType
+from core.exceptions import ValidationFailed
 
 from ..permissions import AdminOnly
 from ..presenters import attribute_definition_dict
@@ -15,6 +16,7 @@ from ..serializers import (
     AttributeDefinitionSerializer,
     AttributeDefinitionUpdateSerializer,
     AttributeRemovedSerializer,
+    AttributeUsageSerializer,
 )
 from .base import AthenaView, docs, query_bool, query_param, render, results, validated
 
@@ -92,12 +94,47 @@ class AttributeDetailView(AthenaView):
         return render(AttributeDefinitionSerializer, attribute_definition_dict(definition))
 
     @docs(
-        summary="Remove a custom field (Admin). Unused fields are deleted; fields that "
-        "records hold values for are retired so the values and history are kept.",
+        summary="Delete a custom field (Admin). If records hold values for it, send "
+        "confirm_records with their number (from the usage endpoint) to delete the values "
+        "too; otherwise 409 field_in_use says how many there are.",
+        parameters=[
+            query_param(
+                "confirm_records",
+                "How many records' values you agree to delete (as shown to the Admin).",
+                type_=int,
+            )
+        ],
         responses={200: AttributeRemovedSerializer},
-        errors=(401, 403, 404),
+        errors=(400, 401, 403, 404, 409),
         tags=TAGS,
     )
     def delete(self, request, public_id: str):
-        outcome = attr_services.remove_definition(self.actor(), public_id)
-        return render(AttributeRemovedSerializer, {"outcome": outcome})
+        values_deleted = attr_services.remove_definition(
+            self.actor(),
+            public_id,
+            confirm_records=confirmation(request.query_params.get("confirm_records")),
+        )
+        return render(AttributeRemovedSerializer, {"values_deleted": values_deleted})
+
+
+class AttributeUsageView(AthenaView):
+    permission_classes = [AdminOnly]
+
+    @docs(
+        summary="How many records hold a value for a custom field (Admin), before removing it",
+        responses={200: AttributeUsageSerializer},
+        errors=(401, 403, 404),
+        tags=TAGS,
+    )
+    def get(self, request, public_id: str):
+        records = attr_services.field_usage(self.actor(), public_id)
+        return render(AttributeUsageSerializer, {"records": records})
+
+
+def confirmation(raw: str | None) -> int | None:
+    """``confirm_records`` from the query string; anything but digits is a 400."""
+    if raw is None or raw == "":
+        return None
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 9:
+        raise ValidationFailed.for_field("confirm_records", "Must be a whole number from 0.")
+    return int(raw)

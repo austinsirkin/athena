@@ -49,7 +49,7 @@ In the containers the app is built into the `athena_app` image and served at
 | `/cases/:id` | signed in | Case page with tags, custom fields, who/when created and updated, and the full change history |
 | `/cases/:id/edit` | Creator+ | Update every field except the id; Admins also see Delete on the case page |
 | `/projects`, `/projects/:id` | signed in | Project list and project page: members, tags, fields, its review workflow, and its cases as a swim-lane board; Creators and Admins add existing cases and move cards between steps |
-| `/projects/new`, `/projects/:id/edit` | Admin | Create and edit projects, including the required review workflow; Admins manage members on the project page |
+| `/projects/new`, `/projects/:id/edit` | Admin | Create and edit projects, including the required review workflow (the type of record its cases are); Admins manage members on the project page |
 | `/users`, `/users/:id` | signed in | People search and profile pages with each person's current cases |
 | `/users/:id/edit` | self or Admin | Everyone edits their own name, bio and icon; Admins edit every field except the id (email, notes, active flag, tags, custom fields) |
 | `/profile` | signed in | Shortcut to your own profile (the Profile item in the avatar menu) |
@@ -89,11 +89,15 @@ reloads. Every move is in the case's history.
 (by id or text); Add files a case under the project, or Move here for a case
 in another project. It is an ordinary case update with the case's version.
 
-**Removing custom fields.** Remove deletes a field nobody has filled in. A
-field that records already hold values for is retired instead: it leaves
-every form and page, but the values and the history that mentions them are
-kept (medical records should not lose data silently). Retired fields can be
-shown again with "Show retired fields" and reactivated.
+**Removing custom fields.** Remove deletes a field nobody has filled in. For a
+field that records hold values for, Remove first shows how many records will
+lose a value and asks again ("Delete field and N values"); each record's
+history keeps a note of the old value. If the count changes before the Admin
+confirms, the page shows the new count and asks again. To hide a field but
+keep its values, untick Active; retired fields can be shown again with
+"Show retired fields" and reactivated.
+
+![Removing a field that records use](screenshots/remove-field.png)
 
 ## Design
 

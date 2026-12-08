@@ -5,7 +5,6 @@ import { useApi } from "../api/ApiContext";
 import type { AttributeInput } from "../api/client";
 import { errorMessage, isApiError } from "../api/errors";
 import { DATA_TYPES, ENTITY_TYPES, type AttributeDefinition, type DataType, type EntityType } from "../api/schemas";
-import { ConfirmButton } from "../components/ConfirmButton";
 import { SelectField, TextField } from "../components/Field";
 import { EmptyState, ErrorState, Notice, Spinner } from "../components/Feedback";
 import { useAsync } from "../lib/hooks";
@@ -43,6 +42,88 @@ function firstFieldError(e: unknown): string {
   return errorMessage(e);
 }
 
+const RECORD_NOUN: Record<EntityType, [string, string]> = { case: ["case", "cases"], user: ["person", "people"], project: ["project", "projects"] };
+
+export function countOf(n: number, entity: EntityType): string {
+  const [one, many] = RECORD_NOUN[entity];
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * Remove a custom field. The Admin is always asked first; when records hold
+ * values the question says how many, and confirming deletes those values too
+ * (each record's history keeps what was there). The count goes to the API,
+ * which refuses if it changed meanwhile, so nobody deletes more than they saw.
+ */
+function RemoveField({ def, disabled, onRemoved }: { def: AttributeDefinition; disabled: boolean; onRemoved(message: string): void }) {
+  const api = useApi();
+  const [usage, setUsage] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const ask = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setUsage(await api.attributeUsage(def.id));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async () => {
+    if (usage === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const deleted = await api.removeAttribute(def.id, usage);
+      onRemoved(deleted ? `Removed "${def.label}" and its values on ${countOf(deleted, def.entity_type)}.` : `Removed "${def.label}".`);
+    } catch (e) {
+      if (isApiError(e) && e.code === "field_in_use") {
+        // Someone filled it in since we asked: show the new number and ask again.
+        await ask();
+        setError(`The number changed while you were deciding. ${e.message}`);
+      } else setError(errorMessage(e));
+      setBusy(false);
+    }
+  };
+
+  if (usage === null) {
+    return (
+      <span className="remove-field">
+        <button type="button" className="btn btn--danger btn--small" disabled={disabled || busy} onClick={() => void ask()}>
+          {busy ? "Checking…" : "Remove"}
+        </button>
+        {error && <span className="field__error">{error}</span>}
+      </span>
+    );
+  }
+  return (
+    <div className="confirm remove-field" role="group" aria-label={`Remove ${def.label}`}>
+      {usage ? (
+        <p className="confirm__prompt" role="alert">
+          <strong>
+            {countOf(usage, def.entity_type)} {usage === 1 ? "has" : "have"} a value for "{def.label}".
+          </strong>{" "}
+          Removing the field deletes {usage === 1 ? "that value" : "those values"} for good; each record's history keeps a note of what it was. To hide the
+          field but keep the values, untick Active instead.
+        </p>
+      ) : (
+        <span className="confirm__prompt">Remove "{def.label}"? No records use it.</span>
+      )}
+      {error && <span className="field__error">{error}</span>}
+      <button type="button" className="btn btn--danger btn--small" onClick={() => void confirm()} disabled={busy}>
+        {busy ? "Removing…" : usage ? `Delete field and ${usage === 1 ? "1 value" : `${usage} values`}` : "Remove field"}
+      </button>
+      <button type="button" className="btn btn--secondary btn--small" onClick={() => (setUsage(null), setError(null))} disabled={busy}>
+        Cancel
+      </button>
+    </div>
+  );
+}
+
 function FieldRow({ def, onChanged, onRemoved }: { def: AttributeDefinition; onChanged(): void; onRemoved(message: string): void }) {
   const api = useApi();
   const [label, setLabel] = useState(def.label);
@@ -59,22 +140,6 @@ function FieldRow({ def, onChanged, onRemoved }: { def: AttributeDefinition; onC
     } catch (e) {
       setError(firstFieldError(e));
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const remove = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const outcome = await api.removeAttribute(def.id);
-      onRemoved(
-        outcome === "deleted"
-          ? `Removed "${def.label}".`
-          : `Removed "${def.label}" from every form and page. Records already hold values for it, so those values and their history are kept.`,
-      );
-    } catch (e) {
-      setError(firstFieldError(e));
       setBusy(false);
     }
   };
@@ -115,7 +180,7 @@ function FieldRow({ def, onChanged, onRemoved }: { def: AttributeDefinition; onC
           Save
         </button>
         <span className="field-row__spacer" />
-        <ConfirmButton label="Remove" confirmLabel="Remove field" prompt={`Remove "${def.label}"?`} onConfirm={() => void remove()} busy={busy} small />
+        <RemoveField def={def} disabled={busy} onRemoved={onRemoved} />
       </div>
       {error && <Notice kind="error">{error}</Notice>}
     </li>

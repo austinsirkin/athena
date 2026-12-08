@@ -66,4 +66,9 @@ urlpatterns = [
     # custom fields
     path("attributes", attributes.AttributesView.as_view(), name="attributes"),
     path("attributes/<str:public_id>", attributes.AttributeDetailView.as_view(), name="attribute"),
+    path(
+        "attributes/<str:public_id>/usage",
+        attributes.AttributeUsageView.as_view(),
+        name="attribute-usage",
+    ),
 ]

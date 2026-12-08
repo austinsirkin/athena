@@ -9,6 +9,7 @@ import { ApiError, fallbackMessage, kindForStatus, type FieldErrors } from "./er
 import {
   attributeDefinitionSchema,
   attributeRemovedSchema,
+  attributeUsageSchema,
   auditEventSchema,
   boardSchema,
   caseSchema,
@@ -263,6 +264,12 @@ export class HttpApi implements AthenaApi {
     this.json(attributeDefinitionSchema, "attributes", { method: "POST", body: input });
   updateAttribute: AthenaApi["updateAttribute"] = (id, patch) =>
     this.json(attributeDefinitionSchema, `attributes/${idSegment(id)}`, { method: "PATCH", body: patch });
-  removeAttribute = async (id: string) =>
-    (await this.json(attributeRemovedSchema, `attributes/${idSegment(id)}`, { method: "DELETE" })).outcome;
+  attributeUsage = async (id: string) => (await this.json(attributeUsageSchema, `attributes/${idSegment(id)}/usage`)).records;
+  removeAttribute = async (id: string, confirmRecords?: number) =>
+    (
+      await this.json(attributeRemovedSchema, `attributes/${idSegment(id)}`, {
+        method: "DELETE",
+        query: { confirm_records: confirmRecords },
+      })
+    ).values_deleted;
 }

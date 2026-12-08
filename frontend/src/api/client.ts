@@ -9,7 +9,6 @@
  */
 import type {
   AttributeDefinition,
-  AttributeRemoval,
   Attributes,
   AuditEvent,
   Board,
@@ -173,6 +172,12 @@ export interface AthenaApi {
   listAttributes(entity: EntityType): Promise<AttributeDefinition[]>;
   createAttribute(input: AttributeInput): Promise<AttributeDefinition>;
   updateAttribute(id: string, patch: AttributePatch): Promise<AttributeDefinition>;
-  /** "deleted" when no record used the field, "retired" when values are kept. */
-  removeAttribute(id: string): Promise<AttributeRemoval>;
+  /** How many records hold a value for the field. */
+  attributeUsage(id: string): Promise<number>;
+  /**
+   * Delete a field. If records hold values, `confirmRecords` must equal their
+   * number (as shown to the Admin), or it rejects with code `field_in_use`.
+   * Resolves with how many values were deleted.
+   */
+  removeAttribute(id: string, confirmRecords?: number): Promise<number>;
 }

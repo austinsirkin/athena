@@ -319,8 +319,16 @@
             "delete": {
                 "operationId": "attributes_destroy",
                 "description": "Signed-in, active users. ``write_permission`` (if set) applies to\nPOST/PUT/PATCH/DELETE on top of the base check.",
-                "summary": "Remove a custom field (Admin). Unused fields are deleted; fields that records hold values for are retired so the values and history are kept.",
+                "summary": "Delete a custom field (Admin). If records hold values for it, send confirm_records with their number (from the usage endpoint) to delete the values too; otherwise 409 field_in_use says how many there are.",
                 "parameters": [
+                    {
+                        "in": "query",
+                        "name": "confirm_records",
+                        "schema": {
+                            "type": "integer"
+                        },
+                        "description": "How many records' values you agree to delete (as shown to the Admin)."
+                    },
                     {
                         "in": "path",
                         "name": "public_id",
@@ -344,6 +352,93 @@
                             "application/json": {
                                 "schema": {
                                     "$ref": "#/components/schemas/AttributeRemoved"
+                                }
+                            }
+                        },
+                        "description": ""
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Invalid input (see field_errors)."
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Not signed in."
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Signed in but not allowed (role too low, deactivated, or CSRF failure)."
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "No such record."
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        },
+                        "description": "Conflict: duplicate, stale version (code stale_version), or a rule such as last_admin."
+                    }
+                }
+            }
+        },
+        "/api/v1/attributes/{public_id}/usage": {
+            "get": {
+                "operationId": "attributes_usage_retrieve",
+                "description": "Signed-in, active users. ``write_permission`` (if set) applies to\nPOST/PUT/PATCH/DELETE on top of the base check.",
+                "summary": "How many records hold a value for a custom field (Admin), before removing it",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "public_id",
+                        "schema": {
+                            "type": "string"
+                        },
+                        "required": true
+                    }
+                ],
+                "tags": [
+                    "custom fields"
+                ],
+                "security": [
+                    {
+                        "sessionAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/AttributeUsage"
                                 }
                             }
                         },
@@ -4072,17 +4167,25 @@
             "AttributeRemoved": {
                 "type": "object",
                 "properties": {
-                    "outcome": {
-                        "allOf": [
-                            {
-                                "$ref": "#/components/schemas/OutcomeEnum"
-                            }
-                        ],
-                        "description": "deleted: no record used the field. retired: records hold values, so they are kept and the field is hidden from forms and pages.\n\n* `deleted` - deleted\n* `retired` - retired"
+                    "values_deleted": {
+                        "type": "integer",
+                        "description": "Records whose value for the field was deleted."
                     }
                 },
                 "required": [
-                    "outcome"
+                    "values_deleted"
+                ]
+            },
+            "AttributeUsage": {
+                "type": "object",
+                "properties": {
+                    "records": {
+                        "type": "integer",
+                        "description": "Records holding a value for the field."
+                    }
+                },
+                "required": [
+                    "records"
                 ]
             },
             "AvatarUploadRequest": {
@@ -4753,14 +4856,6 @@
                     "name",
                     "version"
                 ]
-            },
-            "OutcomeEnum": {
-                "enum": [
-                    "deleted",
-                    "retired"
-                ],
-                "type": "string",
-                "description": "* `deleted` - deleted\n* `retired` - retired"
             },
             "PatchedAttributeDefinitionUpdateRequest": {
                 "type": "object",

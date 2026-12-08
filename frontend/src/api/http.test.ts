@@ -218,9 +218,13 @@ describe("HttpApi", () => {
     expect(fetchImpl.mock.calls[0]![0]).toBe("/api/v1/cases/latest?limit=25");
   });
 
-  it("returns how a custom field was removed", async () => {
-    const { api, fetchImpl } = client([json({ outcome: "retired" })]);
-    await expect(api.removeAttribute("A0000000001")).resolves.toBe("retired");
-    expect(fetchImpl.mock.calls[0]![1]!.method).toBe("DELETE");
+  it("removes a custom field with the confirmed count and reads usage", async () => {
+    const { api, fetchImpl } = client([json({ records: 2 }), json({ values_deleted: 2 })]);
+    await expect(api.attributeUsage("A0000000001")).resolves.toBe(2);
+    await expect(api.removeAttribute("A0000000001", 2)).resolves.toBe(2);
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/v1/attributes/A0000000001/usage");
+    expect(fetchImpl.mock.calls[1]![0]).toBe("/api/v1/attributes/A0000000001?confirm_records=2");
+    expect(fetchImpl.mock.calls[1]![1]!.method).toBe("DELETE");
   });
+
 });

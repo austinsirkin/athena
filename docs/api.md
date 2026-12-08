@@ -118,7 +118,7 @@ create-case button for Creator and above; the API follows the UI spec
 | `GET users/{id}/history` | Admin | Change history |
 | `POST users/{id}/tags` / `DELETE users/{id}/tags/{tag}` | Admin | Tag a user |
 | `GET projects?q=&mine=&include_archived=` | signed in | Top-nav list, search, or my projects |
-| `POST projects` | Admin | Create; `workflow` (a review workflow's id) is required |
+| `POST projects` | Admin | Create; `workflow` (a review workflow's id) is required: it is the type of record every case in the project is. It can be changed on PATCH but never cleared |
 | `GET/PATCH/DELETE projects/{id}` | signed in / Admin | Detail with members; edit everything but the id; delete only when empty |
 | `POST/DELETE projects/{id}/members/{user}` | Admin | Membership |
 | `GET projects/{id}/board?per_column=` | signed in | Swim lanes: one column per step of the project's workflow, each with its `total` and newest cases (default 50); a leading `step: null` column holds cases with no step of this workflow |
@@ -131,7 +131,8 @@ create-case button for Creator and above; the API follows the UI spec
 | `POST tag-categories`, `GET/PATCH tag-categories/{id}` | Admin | Create or reconfigure (`exclusive`, `restricted`, `applies_to_*`) |
 | `GET attributes?entity=` | signed in | Custom field definitions |
 | `POST attributes`, `GET/PATCH attributes/{id}` | Admin | Define fields (key, type and record type fixed once created) |
-| `DELETE attributes/{id}` | Admin | Remove a field: `{"outcome": "deleted"}` if no record holds a value, otherwise `{"outcome": "retired"}` (hidden everywhere, values and history kept) |
+| `GET attributes/{id}/usage` | Admin | `{"records": n}`: how many records hold a value for the field |
+| `DELETE attributes/{id}?confirm_records=n` | Admin | Remove a field. With no values it is deleted at once. If records hold values, `confirm_records` must equal their count (from `usage`), otherwise 409 `field_in_use` with the count in the message; confirming deletes the values too, each recorded in the record's history. Returns `{"values_deleted": n}`. 400 on `confirm_records` unless it is a whole number |
 
 ## Records
 

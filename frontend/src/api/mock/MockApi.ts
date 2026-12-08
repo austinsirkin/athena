@@ -29,7 +29,6 @@ import type {
 import { ApiError, fallbackMessage, type FieldErrors } from "../errors";
 import type {
   AttributeDefinition,
-  AttributeRemoval,
   Attributes,
   AuditEvent,
   Board,
@@ -1203,20 +1202,41 @@ export class MockApi implements AthenaApi {
     return clone(def);
   }
 
-  async removeAttribute(id: string): Promise<AttributeRemoval> {
+  /** Records (of the field's type) holding a value for it. */
+  private recordsWithValue(def: AttributeDefinition): { id: string; attributes: Attributes }[] {
+    const records: { id: string; attributes: Attributes }[] =
+      def.entity_type === "case" ? [...this.cases.values()] : def.entity_type === "user" ? [...this.users.values()] : [...this.projects.values()];
+    return records.filter((r) => r.attributes[def.key] !== undefined && r.attributes[def.key] !== null);
+  }
+
+  async attributeUsage(id: string): Promise<number> {
     await this.delay();
     this.require("admin");
     const def = this.attributes.get(id);
     if (!def) throw notFound();
-    const records: { attributes: Attributes }[] =
-      def.entity_type === "case" ? [...this.cases.values()] : def.entity_type === "user" ? [...this.users.values()] : [...this.projects.values()];
-    const used = records.some((r) => r.attributes[def.key] !== undefined && r.attributes[def.key] !== null);
-    if (used) {
-      def.is_active = false;
-      return "retired";
+    return this.recordsWithValue(def).length;
+  }
+
+  async removeAttribute(id: string, confirmRecords?: number): Promise<number> {
+    await this.delay();
+    this.require("admin");
+    const def = this.attributes.get(id);
+    if (!def) throw notFound();
+    const holders = this.recordsWithValue(def);
+    if (holders.length && confirmRecords !== holders.length) {
+      const noun = holders.length === 1 ? def.entity_type : `${def.entity_type}s`;
+      throw conflict("field_in_use", `${holders.length} ${noun} ${holders.length === 1 ? "holds" : "hold"} a value for "${def.label}". Confirm to delete the field and those values.`);
+    }
+    for (const record of holders) {
+      const version = "version" in record && typeof record.version === "number" ? record.version : null;
+      this.record(def.entity_type, record.id, "attribute_cleared", version, {
+        attributes: { [def.key]: { from: record.attributes[def.key], to: null } },
+        field_removed: def.label,
+      });
+      delete record.attributes[def.key];
     }
     this.attributes.delete(id);
-    return "deleted";
+    return holders.length;
   }
 }
 

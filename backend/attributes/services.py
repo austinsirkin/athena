@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
 
 from accounts.models import Role, User
 from accounts.permissions import require_role
@@ -173,26 +174,89 @@ def update_definition(
     return definition
 
 
-def has_values(definition: AttributeDefinition) -> bool:
-    """True if any record holds a value for ``definition``."""
-    return value_model(definition.entity_type).objects.filter(definition=definition).exists()
+def usage_count(definition: AttributeDefinition) -> int:
+    """How many records hold a value for ``definition`` (one value per record)."""
+    return value_model(definition.entity_type).objects.filter(definition=definition).count()
+
+
+def field_usage(actor: User, public_id: str) -> int:
+    """Admins see how many records a field's removal would touch."""
+    require_role(actor, Role.ADMIN)
+    return usage_count(get_definition(public_id))
+
+
+def in_use_message(definition: AttributeDefinition, count: int) -> str:
+    noun = definition.entity_type if count == 1 else f"{definition.entity_type}s"
+    verb = "holds" if count == 1 else "hold"
+    return (
+        f'{count} {noun} {verb} a value for "{definition.label}". Confirm to delete '
+        "the field and those values."
+    )
+
+
+def clean_confirmation(raw: object) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise ValidationFailed.for_field("confirm_records", "Must be a whole number from 0.")
+    return raw
+
+
+def locked_values(definition: AttributeDefinition) -> list:
+    """Every stored value of ``definition``, locked until the transaction ends."""
+    return list(
+        value_model(definition.entity_type)
+        .objects.select_for_update()
+        .filter(definition=definition)
+        .select_related("entity")
+    )
+
+
+def record_cleared(actor: User, definition: AttributeDefinition, row) -> None:
+    """Note on the record's history that removing the field cleared its value."""
+    record_event(
+        entity_type=parse_entity_type(definition.entity_type),
+        entity_public_id=row.entity.public_id,
+        action=Action.ATTRIBUTE_CLEARED,
+        actor=actor,
+        entity_version=getattr(row.entity, "version", None),
+        changes={
+            "attributes": {definition.key: {"from": stored_value(row, definition), "to": None}},
+            "field_removed": definition.label,
+        },
+    )
 
 
 @transaction.atomic
-def remove_definition(actor: User, public_id: str) -> str:
-    """Remove a custom field (Admin). A field no record has a value for is
-    deleted for good, and its key can be reused. A field that holds values is
-    retired instead: it leaves every form and page, but the stored values and
-    the history that mentions them are kept. Returns "deleted" or "retired"."""
-    require_role(actor, Role.ADMIN)
+def remove_definition(actor: User, public_id: str, *, confirm_records: object = None) -> int:
+    """Delete a custom field (Admin) and return how many values went with it.
+
+    A field no record has a value for is simply deleted. A field that records
+    hold values for is deleted only when the caller confirms how many records
+    that is (``confirm_records``), as the Admin saw it on the confirmation
+    prompt; otherwise, or if the number changed since, nothing is deleted and
+    ``Conflict("field_in_use")`` says how many records hold values. Each
+    cleared value is recorded on its record's history. To hide a field but
+    keep its values, retire it instead (``is_active = false``).
+    """
+    admin = require_role(actor, Role.ADMIN)
+    confirmed = clean_confirmation(confirm_records)
     definition = get_definition(public_id, for_update=True)
-    if has_values(definition):
-        if definition.is_active:
-            definition.is_active = False
-            definition.save(update_fields=["is_active", "updated_at"])
-        return "retired"
-    definition.delete()
-    return "deleted"
+    rows = locked_values(definition)
+    if rows and confirmed != len(rows):
+        raise Conflict(in_use_message(definition, len(rows)), code="field_in_use")
+    for row in rows:
+        record_cleared(admin, definition, row)
+        row.delete()
+    try:
+        with transaction.atomic():
+            definition.delete()
+    except ProtectedError:
+        # Someone filled the field in after we counted: ask again.
+        raise Conflict(
+            in_use_message(definition, usage_count(definition)), code="field_in_use"
+        ) from None
+    return len(rows)
 
 
 def definitions_for(

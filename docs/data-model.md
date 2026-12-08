@@ -139,7 +139,8 @@ Tags are the foundation of the review workflow.
 
 ### Projects and their review workflow
 
-Every project has a required `workflow`: a foreign key (PROTECT) to an
+Every project has a required `workflow`, which serves as the type of record
+each of its cases is: a foreign key (PROTECT) to an
 exclusive tag category that applies to cases and has at least one active
 step (`projects.workflows.resolve_workflow`). Reusing the tag category rather
 than adding a separate workflow table keeps one source of truth for a case's
@@ -187,10 +188,14 @@ yes/no, date, date-time, choice.
 - A field's key, type and record type are fixed once created. Its label,
   help text, options, required flag, order and active flag can change.
   Removing an option still in use is refused.
-- Removing a field (`remove_definition`) deletes it only when no record
-  holds a value, so its key can be reused. A field with values is retired
-  instead (`is_active = false`): it disappears from forms, pages and search,
-  while the values and the history that mentions them are kept.
+- Removing a field (`remove_definition`) deletes it at once when no record
+  holds a value, so its key can be reused. When records hold values, the
+  caller must confirm their exact count (`confirm_records`, shown first by
+  `field_usage`); a missing or stale count is a 409 `field_in_use` and
+  nothing changes. Confirming deletes the values in the same transaction,
+  each with an `attribute_cleared` history event naming the old value. A
+  value added meanwhile makes the delete fail and roll back. To hide a field
+  but keep its values, set `is_active = false` instead.
 - Required fields are enforced when a record is created and when a value is
   cleared; making an existing field required does not backfill old records.
 

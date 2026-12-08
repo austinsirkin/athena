@@ -234,11 +234,12 @@ const assert = require('assert');
     await row('temporary_note').getByRole('button', { name: 'Remove field' }).click();
     await page.waitForSelector('text=Removed "Temporary note".');
     assert.strictEqual(await row('temporary_note').count(), 0);
-    // A field cases hold values for is retired, keeping the values and history.
+    // A field cases hold values for: the Admin is told how many first.
     await row('dose_mg').getByRole('button', { name: 'Remove', exact: true }).click();
-    await row('dose_mg').getByRole('button', { name: 'Remove field' }).click();
-    await page.getByText('Removed "Dose (mg)" from every form and page', { exact: false }).waitFor();
+    await row('dose_mg').getByText('1 case has a value for "Dose (mg)".').waitFor();
     await page.screenshot({ path: `${out}/15-remove-field.png`, fullPage: true });
+    await row('dose_mg').getByRole('button', { name: 'Delete field and 1 value' }).click();
+    await page.getByText('Removed "Dose (mg)" and its values on 1 case.').waitFor();
     await page.goto(caseUrl);
     await page.getByRole('heading', { name: 'Changed elsewhere' }).waitFor();
     assert.strictEqual(await page.locator('dt', { hasText: 'Dose (mg)' }).count(), 0);
