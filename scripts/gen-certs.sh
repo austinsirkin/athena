@@ -12,8 +12,6 @@
 # Existing files are kept. Keys are ECDSA P-256; everything is mode 600.
 # CA_ONLY=1 creates just the CA: in the cluster, cert-manager issues and
 # renews the other certificates from it.
-set -Eeuo pipefail
-umask 077
 
 out_dir="${1:-infra/k8s/overlays/local/.secrets/tls}"
 namespace="${2:-athena}"
@@ -22,15 +20,61 @@ LEAF_DAYS=825
 
 new_key() { openssl ecparam -name prime256v1 -genkey -noout -out "$1"; }
 
+# A self-contained OpenSSL config, so the system openssl.cnf can't add its own
+# extensions: OpenSSL 1.1.x (Ubuntu 20.04) applies the default v3_ca section
+# and -addext on top of it, giving the CA two basicConstraints extensions,
+# which Go (kubectl, cert-manager) rejects as invalid.
+# req_config <common_name> [extensions_section_body]
+req_config() {
+  local cn="$1" exts="${2:-}"
+  printf '[req]\ndistinguished_name = dn\nprompt = no\n'
+  [ -n "$exts" ] && printf 'x509_extensions = exts\n'
+  printf '[dn]\nO = Athena\nCN = %s\n' "$cn"
+  [ -n "$exts" ] && printf '[exts]\n%s\n' "$exts"
+  return 0
+}
+
 make_ca() {
+  local cnf
   [ -s "$out_dir/ca.crt" ] && [ -s "$out_dir/ca.key" ] && { echo "keep     $out_dir/ca.crt"; return 0; }
   new_key "$out_dir/ca.key"
-  openssl req -x509 -new -key "$out_dir/ca.key" -sha256 -days "$CA_DAYS" \
-    -subj "/O=Athena/CN=Athena Local CA" \
-    -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  cnf="$(mktemp)"
+  req_config "Athena Local CA" "basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash" > "$cnf"
+  openssl req -config "$cnf" -x509 -new -key "$out_dir/ca.key" -sha256 -days "$CA_DAYS" \
     -out "$out_dir/ca.crt"
+  rm -f "$cnf"
+  check_unique_extensions "$out_dir/ca.crt"
   echo "created  $out_dir/ca.crt"
+}
+
+# Print the extensions a certificate repeats; true if there are any.
+repeated_extensions() {
+  local dupes
+  dupes="$(openssl asn1parse -in "$1" | awk -F: '/OBJECT/ {print $NF}' |
+    grep -E 'X509v3|Authority|Subject Key|Key Usage|Alternative' | sort | uniq -d)"
+  [ -n "$dupes" ] && echo "$dupes"
+}
+
+# Fail if a certificate repeats an extension (Go refuses such certificates).
+check_unique_extensions() {
+  local dupes
+  if dupes="$(repeated_extensions "$1")"; then
+    echo "gen-certs: $1 repeats extension(s): $dupes ($(openssl version))" >&2
+    rm -f "$1"
+    exit 1
+  fi
+}
+
+# A CA made by an earlier version of this script on OpenSSL 1.1.x repeats
+# basicConstraints; Kubernetes and cert-manager reject it. Replace it, and the
+# certificates it signed, rather than keep it.
+replace_broken_ca() {
+  [ -s "$out_dir/ca.crt" ] || return 0
+  repeated_extensions "$out_dir/ca.crt" >/dev/null || return 0
+  echo "replace  $out_dir/ca.crt (it repeats an extension, which Kubernetes rejects; made by an older version of this script)"
+  rm -f "$out_dir"/*.crt "$out_dir"/*.key "$out_dir"/*.srl
 }
 
 # make_leaf <name> <common_name> <extendedKeyUsage> [subjectAltName]
@@ -45,11 +89,13 @@ make_leaf() {
     echo "extendedKeyUsage=$eku"
     [ -n "$san" ] && echo "subjectAltName=$san"
   } > "$ext"
-  openssl req -new -key "$out_dir/$name.key" -subj "/O=Athena/CN=$cn" -out "$out_dir/$name.csr"
+  req_config "$cn" > "$ext.req"
+  openssl req -config "$ext.req" -new -key "$out_dir/$name.key" -out "$out_dir/$name.csr"
   openssl x509 -req -in "$out_dir/$name.csr" -CA "$out_dir/ca.crt" -CAkey "$out_dir/ca.key" \
     -CAcreateserial -days "$LEAF_DAYS" -sha256 -extfile "$ext" -out "$out_dir/$name.crt" 2>/dev/null
-  rm -f "$ext" "$out_dir/$name.csr"
+  rm -f "$ext" "$ext.req" "$out_dir/$name.csr"
   openssl verify -CAfile "$out_dir/ca.crt" "$out_dir/$name.crt" >/dev/null
+  check_unique_extensions "$out_dir/$name.crt"
   echo "created  $out_dir/$name.crt"
 }
 
@@ -58,6 +104,7 @@ main() {
   mkdir -p "$out_dir"
   chmod 700 "$out_dir"
   local svc="cluster.local"
+  replace_broken_ca
   make_ca
   if [ "${CA_ONLY:-0}" = "1" ]; then
     chmod 600 "$out_dir"/*
@@ -72,4 +119,8 @@ main() {
   chmod 600 "$out_dir"/*
 }
 
-main "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  set -Eeuo pipefail
+  umask 077
+  main "$@"
+fi

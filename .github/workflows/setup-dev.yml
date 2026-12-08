@@ -7,12 +7,16 @@ on:
   pull_request:
     paths:
       - scripts/setup-dev.sh
+      - scripts/gen-certs.sh
+      - scripts/lib/**
       - scripts/tests/**
       - .github/workflows/setup-dev.yml
   push:
     branches: [main]
     paths:
       - scripts/setup-dev.sh
+      - scripts/gen-certs.sh
+      - scripts/lib/**
       - scripts/tests/**
       - .github/workflows/setup-dev.yml
   workflow_dispatch:
@@ -38,7 +42,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:24.04", "debian:13"]
+        # ubuntu:20.04: OpenSSL 1.1.1, GNU make 4.2, glibc 2.31 (oldest supported)
+        image: ["ubuntu:20.04", "ubuntu:24.04", "debian:13"]
     env:
       SHELL: /bin/bash
     steps:

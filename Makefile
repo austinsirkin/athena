@@ -75,7 +75,7 @@ lint: ## Ruff lint and format check, ShellCheck on every shell script
 	cd backend && uv run --frozen shellcheck $(addprefix ../,$(SHELL_SCRIPTS))
 
 # --- Local cluster -------------------------------------------------------------
-.PHONY: preflight cluster-up cluster-down cert-manager secrets load deploy migrate up down renew-certs
+.PHONY: cert-status preflight cluster-up cluster-down cert-manager secrets load deploy migrate up down renew-certs
 cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypted in etcd)
 	@kind get clusters | grep -qx '$(CLUSTER)' || scripts/kind-cluster.sh preflight
 	scripts/gen-etcd-encryption.sh $(KIND_SECRETS)
@@ -109,11 +109,18 @@ deploy: secrets ## Apply manifests, issue certificates, run migrations, wait for
 	  kubectl --context kind-$(CLUSTER) apply -k $(OVERLAY) && break; \
 	  [ $$attempt -lt 6 ] || exit 1; echo "retrying apply in 10s"; sleep 10; \
 	done
-	$(KUBECTL) wait --for=condition=Ready certificate --all --timeout=300s
+	@# Issuer first: if the CA is unusable, say so now rather than after 5 minutes.
+	$(KUBECTL) wait --for=condition=Ready issuer/athena-ca --timeout=120s || \
+	  { CLUSTER=$(CLUSTER) NAMESPACE=$(NAMESPACE) TLS_DIR=$(TLS_DIR) scripts/cert-status.sh; exit 1; }
+	$(KUBECTL) wait --for=condition=Ready certificate --all --timeout=300s || \
+	  { CLUSTER=$(CLUSTER) NAMESPACE=$(NAMESPACE) TLS_DIR=$(TLS_DIR) scripts/cert-status.sh; exit 1; }
 	$(KUBECTL) rollout status statefulset/athena-db --timeout=300s
 	$(KUBECTL) wait --for=condition=complete job/athena-migrate --timeout=600s
 	$(KUBECTL) rollout status deployment/athena-app --timeout=300s
 	@echo "Athena is up at https://127.0.0.1/ (trust $(TLS_DIR)/ca.crt to avoid browser warnings)"
+
+cert-status: ## Explain the state of cert-manager, the Issuer and every Certificate
+	CLUSTER=$(CLUSTER) NAMESPACE=$(NAMESPACE) TLS_DIR=$(TLS_DIR) scripts/cert-status.sh
 
 renew-certs: ## Renew every certificate now (normally automatic, 30 days before expiry)
 	scripts/renew-certs.sh $(CLUSTER) $(NAMESPACE)
