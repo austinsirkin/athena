@@ -1,6 +1,25 @@
 # Setting up Athena
 
-The detail behind the README's quick start: what the setup script installs, the checks `make up` runs, and how to work on the code without the cluster.
+The detail behind the README's quick start: the quick run without Kubernetes, what the setup script installs, the checks `make up` runs, and how to work on the code without the cluster.
+
+## Quick run without Kubernetes
+
+To try the app with nothing but Docker (Compose v2) and `make`:
+
+```bash
+make local-up      # build athena_app, start it with PostgreSQL: http://127.0.0.1:8000
+                   # sign up (the first account is the Admin), then:
+make local-demo    # add "Demo: Pharmacogenomics" with cases at every review step
+make local-down    # stop (data kept); make local-reset deletes the data
+```
+
+`compose.yaml` runs the same `athena_app` image with Django's development
+settings and development-only keys, over plain HTTP, against the same
+PostgreSQL release without TLS. Port 8000 is published on 127.0.0.1 only and
+the database has no published port. It is for trying the app and for demos;
+`make up` is the production-like setup (HTTPS, mutual TLS to the database,
+Kubernetes). The browser suite runs against it too:
+`make local-reset local-up e2e-browser E2E_BASE=http://127.0.0.1:8000`.
 
 ## Prerequisites
 

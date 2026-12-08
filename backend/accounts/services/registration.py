@@ -1,7 +1,16 @@
 """Sign-up. The first account ever created becomes an Admin; every later
-account starts as a Reader until an Admin promotes it."""
+account starts as a Reader until an Admin promotes it.
+
+Other modules can prepare a fresh installation for its first Admin (the
+projects module adds a starter review workflow) by registering a hook with
+``on_first_admin`` in their ``AppConfig.ready``. Hooks run inside the sign-up
+transaction, so a hook that fails undoes the sign-up rather than leave a
+half-prepared installation.
+"""
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -24,6 +33,30 @@ PASSWORD_MAX_LENGTH = 1024  # bound hashing work on absurd inputs
 FIRST_USER_LOCK_ID = 0x41544845  # "ATHE"
 
 _email_validator = EmailValidator()
+
+FirstAdminHook = Callable[[User], None]
+_first_admin_hooks: list[FirstAdminHook] = []
+
+
+def on_first_admin(hook: FirstAdminHook) -> FirstAdminHook:
+    """Run ``hook(admin)`` when the first account signs up (once per hook)."""
+    if hook not in _first_admin_hooks:
+        _first_admin_hooks.append(hook)
+    return hook
+
+
+def remove_first_admin_hook(hook: FirstAdminHook) -> None:
+    if hook in _first_admin_hooks:
+        _first_admin_hooks.remove(hook)
+
+
+def first_admin_hooks() -> tuple[FirstAdminHook, ...]:
+    return tuple(_first_admin_hooks)
+
+
+def run_first_admin_hooks(admin: User) -> None:
+    for hook in first_admin_hooks():
+        hook(admin)
 
 
 def normalize_email(raw: object) -> str:
@@ -118,4 +151,6 @@ def register_user(*, email: object, password: object, display_name: object) -> U
         actor=user,
         changes={"role": user.role, "first_user": is_first},
     )
+    if is_first:
+        run_first_admin_hooks(user)
     return user

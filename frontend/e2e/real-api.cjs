@@ -62,17 +62,11 @@ const assert = require('assert');
     console.log('[' + (await p2.textContent('[role=alert]')).trim() + '] ');
     await c2.close();
   });
-  await step('create workflow + steps', async () => {
+  await step('starter workflow is ready; free tag', async () => {
+    // The first sign-up gets a starter "Review" workflow, so projects can be made at once.
     await page.click('text=Tags & review steps');
-    await page.fill('input[name=""] >> nth=0', '').catch(() => {});
-    await page.getByLabel(/^Name/).fill('Review');
-    await page.getByRole('button', { name: 'Create' }).click();
     await page.getByRole('heading', { name: /Review/ }).waitFor();
-    for (const s of ['Triage', 'Clinical review', 'Approved']) {
-      await page.getByLabel('New step').fill(s);
-      await page.getByRole('button', { name: 'Add' }).first().click();
-      await page.getByLabel(`Name for ${s}`).waitFor();
-    }
+    for (const s of ['Triage', 'Clinical review', 'Approved']) await page.getByLabel(`Name for ${s}`).waitFor();
     const order = await page.locator('.tag-rows').first().locator('input.input--small').evaluateAll((els) => els.map((e) => e.value));
     assert.deepStrictEqual(order, ['Triage', 'Clinical review', 'Approved']);
     await page.getByLabel('New free tag').fill('Urgent');

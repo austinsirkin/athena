@@ -29,6 +29,16 @@ describe("sign-up and sign-in", () => {
     expect((await fresh.signup({ email: "second@example.com", password: PW, name: "Second" })).role).toBe("reader");
   });
 
+  it("gives the first Admin a starter review workflow, once", async () => {
+    const fresh = new MockApi();
+    await fresh.signup({ email: "first@example.com", password: PW, name: "First" });
+    await fresh.signup({ email: "second@example.com", password: PW, name: "Second" });
+    fresh.signInAs((await fresh.login({ email: "first@example.com", password: PW })).id);
+    const categories = await fresh.listCategories();
+    expect(categories.map((c) => c.name)).toEqual(["Review"]);
+    expect(categories[0]!.tags.map((t) => t.name)).toEqual(["Triage", "Clinical review", "Approved"]);
+  });
+
   it("refuses a duplicate email case-insensitively", async () => {
     await expect(api.signup({ email: "ADMIN@example.com", password: PW, name: "X" })).rejects.toMatchObject({ kind: "conflict", code: "email_taken" });
   });
@@ -318,6 +328,26 @@ describe("review workflows, the board and removing fields", () => {
     await expect(api.updateCategory(flow.id, { applies_to_cases: false, applies_to_users: true })).rejects.toMatchObject({ code: "workflow_in_use" });
     for (const id of flow.stepIds.slice(0, -1)) await api.updateTag(id, { is_active: false });
     await expect(api.updateTag(flow.stepIds.at(-1)!, { is_active: false })).rejects.toMatchObject({ code: "last_step" });
+  });
+
+  it("refuses workflow edits that would reopen completed cases", async () => {
+    const { flow, c, review } = await setup();
+    const approved = flow.stepIds.at(-1)!;
+    let current = await api.moveCase(c.id, review, c.version);
+    current = await api.moveCase(c.id, approved, current.version);
+    await expect(api.createTag({ name: "Archived", category: flow.id })).rejects.toMatchObject({ code: "completed_cases", message: expect.stringMatching(/^1 case completed at "Approved"/) });
+    expect((await api.listCategories()).find((g) => g.id === flow.id)!.tags.map((t) => t.name)).not.toContain("Archived");
+    await expect(api.updateTag(approved, { position: 0 })).rejects.toMatchObject({ code: "completed_cases" });
+    await expect(api.updateTag(approved, { is_active: false })).rejects.toMatchObject({ code: "completed_cases" });
+    expect((await api.updateTag(approved, { name: "Signed off" })).name).toBe("Signed off");
+    expect((await api.getCase(c.id)).review?.complete).toBe(true);
+  });
+
+  it("refuses workflow edits that would complete cases nobody approved", async () => {
+    const { flow, c, review } = await setup();
+    await api.moveCase(c.id, review, c.version);
+    await expect(api.updateTag(flow.stepIds.at(-1)!, { is_active: false })).rejects.toMatchObject({ code: "completed_cases", message: expect.stringMatching(/without an Admin's approval/) });
+    expect((await api.createTag({ name: "Archived", category: flow.id })).name).toBe("Archived");
   });
 
   it("builds the board like the API", async () => {

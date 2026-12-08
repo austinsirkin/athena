@@ -12,6 +12,7 @@ class CasesConfig(AppConfig):
         # the review order with tagging's hook makes every step change obey it.
         from tagging import rules
 
-        from .review import enforce_review_order
+        from .review import enforce_review_order, protect_completion
 
         rules.register(enforce_review_order)
+        rules.register_order_rule(protect_completion)

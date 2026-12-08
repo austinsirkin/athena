@@ -61,7 +61,7 @@ errors and is keyed by request field (nested fields use dots, `items.0.name`).
 | 403 | `permission_denied`, `csrf_failed` | Role too low (including approving or reopening a case without being an Admin), or missing/stale CSRF token |
 | 404 | `not_found` | No such record, a malformed id, or no such endpoint (any unknown path under `/api/` answers in this shape) |
 | 405 | `method_not_allowed` | |
-| 409 | `stale_version`, `email_taken`, `duplicate`, `last_admin`, `self_deactivate`, `has_cases`, `exclusive_violation`, `choice_in_use`, `conflict` | The request conflicts with current data |
+| 409 | `stale_version`, `email_taken`, `duplicate`, `last_admin`, `self_deactivate`, `has_cases`, `exclusive_violation`, `choice_in_use`, `completed_cases`, `conflict` | The request conflicts with current data |
 | 415 | `unsupported_media_type` | Not JSON (or not multipart for icons) |
 | 429 | `throttled`, `locked_out` | Too many requests or too many failed sign-ins; see `Retry-After` |
 | 500 | `server_error` | Unexpected failure; details are logged, never returned |
@@ -85,9 +85,9 @@ deactivation applies on the very next request.
 | See other users' email and custom fields, user history, search by email | | | ✓ |
 | See admin notes on users | | | ✓ |
 
-The brief describes Creator as "read and update" while the UI spec shows the
-create-case button for Creator and above; the API follows the UI spec
-(Creators create and update; only Admins delete).
+Creators create and update cases; only Admins delete them. Deleting is the
+one case action that cannot be undone, so it is kept for the role that also
+manages configuration.
 
 ## Endpoints
 
@@ -126,8 +126,8 @@ create-case button for Creator and above; the API follows the UI spec
 | `GET projects/{id}/history` | signed in | Change history |
 | `POST projects/{id}/tags` / `DELETE projects/{id}/tags/{tag}` | Admin | Tag a project |
 | `GET tags?q=&applies_to=` | signed in | Tag picker search |
-| `POST tags` | Creator+ (Admin for categories) | Create a tag; without `position` it goes after its category's last tag, so steps keep the order they were added in |
-| `GET/PATCH tags/{id}` | signed in / Admin | Rename, recolour, reorder, retire, or set `requires_admin` (only Admins move cases into this step) |
+| `POST tags` | Creator+ (Admin for categories) | Create a tag; without `position` it goes after its category's last tag, so steps keep the order they were added in. 409 `completed_cases` if the new step would become a workflow's last step while cases are complete (see [review order](#review-order)) |
+| `GET/PATCH tags/{id}` | signed in / Admin | Rename, recolour, reorder, retire, or set `requires_admin` (only Admins move cases into this step). 409 `completed_cases` if a reorder or retire would change which step is last while cases sit on it |
 | `GET tag-categories` | signed in | Categories with their tags; `exclusive` categories are review workflows, tags ordered by `position` are the steps |
 | `POST tag-categories`, `GET/PATCH tag-categories/{id}` | Admin | Create or reconfigure (`exclusive`, `restricted`, `applies_to_*`) |
 | `GET attributes?entity=` | signed in | Custom field definitions |
@@ -171,6 +171,13 @@ rules, in `cases.review`:
   (`requires_admin` on the step, editable at any time). The last step always
   needs one, whatever its setting.
 - Retired steps are not required.
+- Completion is durable: a workflow edit that would change which step is
+  last is refused with 409 `completed_cases` while cases sit on the old last
+  step (they would be reopened) or the new one (they would be completed
+  without an approval). Reopen or move those cases first.
+
+A fresh installation's first sign-up also gets a starter workflow, "Review"
+(Triage, Clinical review, Approved), so a project can be created at once.
 
 ## Concurrency
 

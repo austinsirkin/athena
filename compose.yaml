@@ -1,0 +1,56 @@
+# Quick local run without Kubernetes: Athena at http://127.0.0.1:8000 with a
+# throwaway PostgreSQL. For trying the app and for demos only; it uses plain
+# HTTP, Django's development server and development-only keys. `make up` runs
+# the production-like setup (HTTPS, mutual TLS to the database, Kubernetes).
+#
+#   make local-up      build the app image and start both containers
+#   make local-demo    add the demo project (after you have signed up)
+#   make local-down    stop (data kept)    make local-reset   delete the data
+name: athena-local
+
+services:
+  db:
+    # Same PostgreSQL release as athena_db, without its TLS hardening.
+    image: postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    environment:
+      POSTGRES_DB: athena_db
+      POSTGRES_USER: athena_app
+      POSTGRES_PASSWORD: local-only-not-a-secret
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "athena_app", "-d", "athena_db"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    # No published port: only the app container reaches the database.
+
+  app:
+    image: athena_app:local  # built by `make local-up` from docker/app/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DJANGO_SETTINGS_MODULE: athena.settings.development
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: 127.0.0.1,localhost
+      POSTGRES_HOST: db
+      POSTGRES_DB: athena_db
+      POSTGRES_USER: athena_app
+      POSTGRES_PASSWORD: local-only-not-a-secret
+      POSTGRES_SSLMODE: disable
+    command:
+      - sh
+      - -c
+      - python manage.py migrate --noinput && exec python manage.py runserver --insecure --noreload 0.0.0.0:8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2).status == 200 else 1)"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 10s
+
+volumes:
+  db-data:
