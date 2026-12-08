@@ -1,0 +1,18 @@
+# Stable in-cluster entry point; Ingress/Gateway/load balancers target this.
+# HTTPS end to end: the pods themselves only speak TLS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-app
+  labels:
+    app.kubernetes.io/name: athena-app
+    app.kubernetes.io/component: web
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: athena-app
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP

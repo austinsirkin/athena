@@ -1,0 +1,54 @@
+[project]
+name = "athena-backend"
+version = "0.1.0"
+description = "Athena case management: Django + DRF backend"
+requires-python = ">=3.14"
+dependencies = [
+    "Django==5.2.17",
+    "djangorestframework==3.18.3",
+    "psycopg[binary]==3.3.9",
+    "gunicorn==27.0.1",
+    "whitenoise==6.12.0",
+    "Pillow==12.3.0",
+    "cryptography==46.0.7",
+    "argon2-cffi==25.1.0",
+    "drf-spectacular==0.30.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-django==4.14.0",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.6",
+    "PyYAML==6.0.4",
+    "shellcheck-py==0.11.0.1",
+]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "athena.settings.test"
+python_files = ["test_*.py"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    "error::RuntimeWarning",
+    "ignore:No directory at:UserWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["athena", "core", "accounts", "attributes", "audit", "cases", "projects", "tagging"]
+omit = ["*/migrations/*", "*/tests/*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "DJ"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"*/tests/*" = ["S105", "S106"]
+"*/migrations/*" = ["E501"]
+"conftest.py" = ["S105"]
+"athena/settings/*" = ["S105"]

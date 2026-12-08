@@ -1,0 +1,122 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-app
+  labels:
+    app.kubernetes.io/name: athena-app
+    app.kubernetes.io/component: web
+spec:
+  # No `replicas`: the HorizontalPodAutoscaler owns the count, so re-applying
+  # manifests never resets a scaled-out deployment.
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0 # zero-downtime rollouts
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: athena-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: athena-app
+        app.kubernetes.io/component: web
+        athena.io/db-client: "true"
+    spec:
+      serviceAccountName: athena-app
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: athena-app
+      containers:
+        - name: web
+          image: athena_app
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: https
+              containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: athena-app-config
+            - secretRef:
+                name: athena-app-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          # HTTPS probes (kubelet does not verify the certificate). Host:
+          # localhost passes ALLOWED_HOSTS.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+              httpHeaders: [{ name: Host, value: localhost }]
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe: # DB reachable and schema migrated
+            httpGet:
+              path: /readyz
+              port: https
+              scheme: HTTPS
+              httpHeaders: [{ name: Host, value: localhost }]
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe: # process only; a DB outage must not restart pods
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+              httpHeaders: [{ name: Host, value: localhost }]
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop: # let load balancers deregister the pod before SIGTERM
+              exec:
+                command: ["sleep", "5"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: https-tls
+              mountPath: /etc/athena/https
+              readOnly: true
+            - name: db-tls
+              mountPath: /etc/athena/db-tls
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: https-tls
+          secret:
+            secretName: athena-app-https
+            defaultMode: 0440
+        - name: db-tls # CA + client certificate for mutual TLS to athena-db
+          secret:
+            secretName: athena-app-db-tls
+            defaultMode: 0440 # root-owned, group fsGroup: accepted by libpq

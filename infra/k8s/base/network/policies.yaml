@@ -1,0 +1,85 @@
+# Zero-trust baseline: nothing in the namespace talks to anything unless a
+# policy below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+spec:
+  podSelector:
+    matchLabels:
+      athena.io/db-client: "true"
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# HTTPS traffic may reach the app (from the node port, a gateway or a load
+# balancer). The app has no other egress than the db-client rules below.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: athena-app
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: athena-app
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8000 }
+---
+# The database accepts connections only from approved clients (app pods,
+# the migration Job and backups) in this namespace, and makes no outbound connections.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: athena-db
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: athena-db
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              athena.io/db-client: "true"
+      ports:
+        - { protocol: TCP, port: 5432 }
+  egress: []
+---
+# The athena.io/db-client=true label is the single grant for database access:
+# it opens egress from the pod (here) and ingress to the database (above).
+# Carried by the app pods, the migration Job and the backup CronJob.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: db-client-egress
+spec:
+  podSelector:
+    matchLabels:
+      athena.io/db-client: "true"
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: athena-db
+      ports:
+        - { protocol: TCP, port: 5432 }

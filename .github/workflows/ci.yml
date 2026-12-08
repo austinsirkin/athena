@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: make lint
+      - name: Shell scripts parse
+        run: bash -n scripts/*.sh scripts/lib/*.sh docker/db/*.sh docker/db/initdb/*.sh
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make test-backend
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: make test-frontend
+      - run: cd frontend && npm run build
+
+  scripts:
+    name: scripts (bats)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-scripts
+
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: make test-infra
+
+  e2e:
+    name: e2e (kind)
+    needs: [backend, infra]
+    runs-on: ubuntu-latest
+    env:
+      KIND_VERSION: v0.33.0
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          sudo install -m 0755 kind /usr/local/bin/kind
+      - name: Cluster, images, deploy
+        run: make up
+      - name: Smoke test (127.0.0.1, NetworkPolicy isolation)
+        run: make smoke
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Browser run through the UI against the real API and database
+        # Runs while the database is still empty: the first sign-up becomes Admin.
+        run: make e2e-browser
+      - name: Upload browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: e2e-browser-screenshots
+          path: .e2e/screenshots
+          if-no-files-found: ignore
+      - name: Stop and start app and database individually
+        run: |
+          make stop-app
+          make stop-db
+          make start
+          make smoke
+      - name: Certificate renewal is picked up without restarts
+        run: |
+          scripts/verify-cert-rotation.sh athena athena
+          make smoke
+      - name: Encrypted backup and restore round trip
+        run: |
+          db=(kubectl --context kind-athena -n athena exec statefulset/athena-db -- psql -U postgres -d athena_db -v ON_ERROR_STOP=1 -tAc)
+          "${db[@]}" "SET ROLE athena_app; CREATE TABLE backup_probe (note text); INSERT INTO backup_probe VALUES ('ci-marker')"
+          make backup
+          make backups
+          "${db[@]}" "SET ROLE athena_app; DROP TABLE backup_probe"
+          make restore BACKUP=latest CONFIRM=yes
+          test "$("${db[@]}" "SELECT note FROM backup_probe")" = "ci-marker"
+          make backup-fetch
+          if grep -l "ci-marker" backups/*.dump.age; then echo "plaintext found in backup"; exit 1; fi
+          make smoke
+      - name: Whole cluster stopped and started again keeps its data
+        run: |
+          make cluster-stop
+          test "$(docker inspect -f '{{.State.Running}}' athena-control-plane)" = false
+          make cluster-start
+          db=(kubectl --context kind-athena -n athena exec statefulset/athena-db -- psql -U postgres -d athena_db -v ON_ERROR_STOP=1 -tAc)
+          test "$("${db[@]}" "SELECT note FROM backup_probe")" = "ci-marker"
+          test "$("${db[@]}" "SELECT count(*) > 0 FROM athena_user")" = t
+          make smoke
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl --context kind-athena -n athena get all,networkpolicy,pvc -o wide || true
+          kubectl --context kind-athena -n athena describe pods || true
+          kubectl --context kind-athena -n athena logs -l app.kubernetes.io/name=athena-app --all-containers --tail=100 --prefix || true
+          kubectl --context kind-athena -n athena logs statefulset/athena-db --tail=100 || true
+          echo "--- host -> 127.0.0.1:443"; curl -v --max-time 5 -k https://127.0.0.1/healthz || true
+          echo "--- node -> nodeport"; docker exec athena-control-plane curl -sv --max-time 5 -k https://127.0.0.1:30443/healthz || true
+          pod_ip="$(kubectl --context kind-athena -n athena get pod -l app.kubernetes.io/name=athena-app -o jsonpath='{.items[0].status.podIP}')"
+          echo "--- node -> pod ${pod_ip}"; docker exec athena-control-plane curl -sv --max-time 5 -k -H 'Host: localhost' "https://${pod_ip}:8000/healthz" || true
+          kubectl --context kind-athena -n athena get endpointslices -o wide || true

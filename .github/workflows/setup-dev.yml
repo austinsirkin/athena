@@ -1,0 +1,109 @@
+name: Dev setup script
+
+# Runs scripts/setup-dev.sh on clean machines, then builds and tests the
+# project with only the tools it installed. Runs when the script, its tests or
+# this workflow change, and on demand.
+on:
+  pull_request:
+    paths:
+      - scripts/setup-dev.sh
+      - scripts/gen-certs.sh
+      - scripts/lib/**
+      - scripts/tests/**
+      - .github/workflows/setup-dev.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/setup-dev.sh
+      - scripts/gen-certs.sh
+      - scripts/lib/**
+      - scripts/tests/**
+      - .github/workflows/setup-dev.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash   # bash -eo pipefail: a failure inside a pipe fails the step
+
+concurrency:
+  group: setup-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Bare distribution images: no curl, make, git or Node to start with. Running
+  # as root, so the script installs apt packages without sudo. No Docker here.
+  clean-linux:
+    name: clean ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu:20.04: OpenSSL 1.1.1, GNU make 4.2, glibc 2.31 (oldest supported)
+        image: ["ubuntu:20.04", "ubuntu:24.04", "debian:13"]
+    env:
+      SHELL: /bin/bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install everything
+        run: bash scripts/setup-dev.sh --yes --skip-docker
+      - name: Second run changes nothing
+        run: |
+          bash scripts/setup-dev.sh --yes --skip-docker | tee second-run.txt
+          if grep -E ' {2,}installed {2,}' second-run.txt; then
+            echo "second run installed something: not idempotent" >&2
+            exit 1
+          fi
+      - name: Lint and test with the installed tools
+        run: |
+          eval "$(sed -n '/>>> athena dev tools >>>/,/<<< athena dev tools <<</p' "$HOME/.bashrc")"
+          for t in kind kubectl uv node npm age; do command -v "$t"; done
+          make lint test-scripts test-frontend
+
+  # GitHub's Ubuntu runner, as a developer machine with Docker running. --force
+  # installs the pinned versions over the runner's own tools.
+  ubuntu-runner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install everything
+        run: scripts/setup-dev.sh --yes --force
+      - name: Second run changes nothing
+        run: |
+          scripts/setup-dev.sh --yes --force | tee second-run.txt
+          if grep -E ' {2,}installed {2,}' second-run.txt; then
+            echo "second run installed something: not idempotent" >&2
+            exit 1
+          fi
+      - name: Build and test with the installed tools
+        run: |
+          eval "$(sed -n '/>>> athena dev tools >>>/,/<<< athena dev tools <<</p' "$HOME/.bashrc")"
+          test "$(command -v kind)" = "$HOME/.local/bin/kind"
+          kind version && kubectl version --client && age --version && node --version
+          make lint test-scripts test-infra
+
+  # macOS (Apple silicon). Hosted macOS runners have no Docker.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      # /bin/bash is bash 3.2 on macOS, the one a new Mac has.
+      - name: Install everything (with macOS's own bash 3.2)
+        run: SHELL=/bin/zsh /bin/bash scripts/setup-dev.sh --yes --force --skip-docker
+      - name: Second run changes nothing
+        run: |
+          SHELL=/bin/zsh scripts/setup-dev.sh --yes --force --skip-docker | tee second-run.txt
+          if grep -E ' {2,}installed {2,}' second-run.txt; then
+            echo "second run installed something: not idempotent" >&2
+            exit 1
+          fi
+      - name: Lint and test with the installed tools
+        run: |
+          eval "$(sed -n '/>>> athena dev tools >>>/,/<<< athena dev tools <<</p' "$HOME/.zshrc")"
+          make --version | head -n 1 | grep -q 'GNU Make 4'
+          bash --version | head -n 1
+          for t in kind kubectl uv node npm age; do command -v "$t"; done
+          make lint test-scripts test-frontend

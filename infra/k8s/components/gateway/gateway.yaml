@@ -1,0 +1,55 @@
+# TLS on both hops: clients -> Gateway (terminated with the public
+# certificate) and Gateway -> app pods (re-encrypted, pod certificate
+# verified against the CA in ConfigMap athena-ca).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: athena
+  namespace: athena
+spec:
+  gatewayClassName: athena-gateway-class # set to your controller's class
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: athena-public-https # replace with your public certificate
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: athena-app
+  namespace: athena
+spec:
+  parentRefs:
+    - name: athena
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: athena-app
+          port: 443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: athena-app
+  namespace: athena
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: athena-app
+  validation:
+    hostname: athena-app.athena.svc.cluster.local
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: athena-ca

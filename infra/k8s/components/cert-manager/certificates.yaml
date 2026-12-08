@@ -1,0 +1,104 @@
+# PostgreSQL server certificate (tls.crt, tls.key, ca.crt).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: athena-db-server
+  namespace: athena
+spec:
+  secretName: athena-db-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: athena
+  commonName: athena-db
+  dnsNames:
+    - athena-db
+    - athena-db.athena
+    - athena-db.athena.svc
+    - athena-db.athena.svc.cluster.local
+    - "*.athena-db-headless.athena.svc.cluster.local"
+  usages: ["server auth", "digital signature", "key encipherment"]
+  duration: 2160h # 90 days
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    kind: Issuer
+    name: athena-ca
+---
+# App HTTPS certificate (127.0.0.1 and the in-cluster service names).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: athena-app-https
+  namespace: athena
+spec:
+  secretName: athena-app-https
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: athena
+  commonName: athena-app
+  dnsNames:
+    - localhost
+    - athena-app
+    - athena-app.athena.svc
+    - athena-app.athena.svc.cluster.local
+  ipAddresses:
+    - 127.0.0.1
+  usages: ["server auth", "digital signature", "key encipherment"]
+  duration: 2160h # 90 days
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    kind: Issuer
+    name: athena-ca
+---
+# App's client certificate for the database; CN must be the role name.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: athena-app-db-client
+  namespace: athena
+spec:
+  secretName: athena-app-db-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: athena
+  commonName: athena_app
+  usages: ["client auth", "digital signature", "key encipherment"]
+  duration: 2160h # 90 days
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    kind: Issuer
+    name: athena-ca
+---
+# Backup job's client certificate for the database.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: athena-backup-db-client
+  namespace: athena
+spec:
+  secretName: athena-backup-db-tls
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: athena
+  commonName: athena_backup
+  usages: ["client auth", "digital signature", "key encipherment"]
+  duration: 2160h # 90 days
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    kind: Issuer
+    name: athena-ca

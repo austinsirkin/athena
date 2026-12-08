@@ -1,0 +1,17 @@
+# Environment-neutral Athena stack. Overlays add images, secrets and how the
+# app is exposed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: athena
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: athena
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+resources:
+  - namespace
+  - network
+  - db
+  - app
+  - migrate
+  - backup

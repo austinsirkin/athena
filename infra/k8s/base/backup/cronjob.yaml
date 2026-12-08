@@ -1,0 +1,92 @@
+# Nightly encrypted logical backup: pg_dump | age, as the read-only
+# athena_backup role over mutual TLS. Run one now with `make backup`.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: athena-backup
+  labels:
+    app.kubernetes.io/name: athena-backup
+    app.kubernetes.io/component: backup
+spec:
+  schedule: "0 2 * * *" # 02:00 UTC daily
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: athena-backup
+            app.kubernetes.io/component: backup
+            athena.io/db-client: "true"
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: athena_db
+              imagePullPolicy: IfNotPresent
+              command: ["/usr/local/bin/athena-backup.sh"]
+              env:
+                - { name: PGHOST, value: athena-db }
+                - { name: PGPORT, value: "5432" }
+                - { name: PGDATABASE, value: athena_db }
+                - { name: PGUSER, value: athena_backup }
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: athena-db-credentials
+                      key: ATHENA_BACKUP_DB_PASSWORD
+                - { name: PGSSLMODE, value: verify-full }
+                - { name: PGSSLROOTCERT, value: /etc/athena/db-tls/ca.crt }
+                - { name: PGSSLCERT, value: /etc/athena/db-tls/tls.crt }
+                - { name: PGSSLKEY, value: /etc/athena/db-tls/tls.key }
+                - { name: PGCONNECT_TIMEOUT, value: "10" }
+                - { name: BACKUP_DIR, value: /backups }
+                - { name: BACKUP_RECIPIENTS_FILE, value: /etc/athena/backup/recipients.txt }
+                - { name: BACKUP_RETENTION_COUNT, value: "14" }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+              volumeMounts:
+                - { name: backups, mountPath: /backups }
+                - { name: recipients, mountPath: /etc/athena/backup, readOnly: true }
+                - { name: db-tls, mountPath: /etc/athena/db-tls, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: athena-backups
+            - name: recipients # public key only
+              configMap:
+                name: athena-backup-recipients
+            - name: db-tls
+              secret:
+                secretName: athena-backup-db-tls
+                defaultMode: 0440 # root:fsGroup(999); accepted by libpq
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi

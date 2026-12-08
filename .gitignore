@@ -1,7 +1,37 @@
-# OS / editor files
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+backend/staticfiles/
+backend/media/
+
+# Node
+node_modules/
+frontend/dist/
+
+# Secrets: never commit
+.secrets/
+*.env
+!*.env.example
+
+# Editors / OS
+.idea/
+.vscode/
 .DS_Store
 Thumbs.db
 desktop.ini
-.vscode/
-.idea/
 *.swp
+frontend/dist-mock/
+
+# Fetched backups (encrypted, but large and not source)
+/backups/
+
+# Browser end-to-end run (Playwright install and screenshots)
+.e2e/
+
+# kind diagnostics from a failed cluster create
+/.kind-logs/

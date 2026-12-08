@@ -1,0 +1,36 @@
+# Cluster-internal only: no NodePort, no LoadBalancer, no Ingress. Combined
+# with the NetworkPolicy, only pods labelled athena.io/db-client=true reach it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-db
+  labels:
+    app.kubernetes.io/name: athena-db
+    app.kubernetes.io/component: database
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: athena-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+---
+# Stable per-pod DNS for the StatefulSet (needed for future replicas).
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-db-headless
+  labels:
+    app.kubernetes.io/name: athena-db
+    app.kubernetes.io/component: database
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    app.kubernetes.io/name: athena-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
