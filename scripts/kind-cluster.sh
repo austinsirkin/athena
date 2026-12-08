@@ -124,52 +124,153 @@ preflight() {
   fi
 }
 
-# Print the tail of a control-plane container's log from inside the node.
+# Last lines of a control-plane container's log inside the node; empty if the
+# container was never created.
 component_log() {
   local name="$1" id
   id="$(docker exec "$NODE" crictl ps -a --name "$name" -q 2>/dev/null | head -n 1)" || true
-  if [[ -z "$id" ]]; then
-    echo "  ($name never started)"
-    return 0
+  [[ -n "$id" ]] || return 0
+  docker exec "$NODE" crictl logs --tail 40 "$id" 2>&1 || true
+}
+
+# How the container last ended, for example "Exited 137" (137 = killed,
+# usually for lack of memory). Empty if unknown.
+component_exit() {
+  local name="$1" id
+  id="$(docker exec "$NODE" crictl ps -a --name "$name" -q 2>/dev/null | head -n 1)" || true
+  [[ -n "$id" ]] || return 0
+  docker exec "$NODE" crictl inspect --output go-template \
+    --template '{{.status.state}} {{.status.exitCode}} {{.status.reason}}' "$id" 2>/dev/null || true
+}
+
+# explain_failure APISERVER_LOG ETCD_LOG KUBELET_LOG APISERVER_EXIT ETCD_EXIT
+# Prints one plain-English cause and what to do, from the first pattern that
+# matches. Order matters: the most specific causes come first.
+explain_failure() {
+  local api="$1" etcd="$2" kubelet="$3" api_exit="$4" etcd_exit="$5" all
+  all="$api"$'\n'"$etcd"$'\n'"$kubelet"
+  case "$all" in
+    *"encryption provider config"* | *"encryption-config.yaml"*"no such file"* | *"encryption-config.yaml"*"permission denied"*)
+      echo "CAUSE: the API server can't read the etcd encryption key that is mounted from $REPO_ROOT/infra/kind/.secrets."
+      echo "NEXT:  on WSL, clone the repository inside Linux (not under /mnt/c) and run 'make up' there; with Docker Desktop also check Settings > Resources > File sharing / WSL integration."
+      return
+      ;;
+    *"too many open files"* | *"failed to create fsnotify watcher"*)
+      echo "CAUSE: the node ran out of inotify instances ('too many open files')."
+      echo "NEXT:  sudo sysctl fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288, then 'make up'."
+      return
+      ;;
+    *"cgroup v1"* | *"cgroupv1"* | *"failCgroupV1"*)
+      echo "CAUSE: the kubelet refuses to run because Docker uses cgroup v1."
+      echo "NEXT:  'make preflight' prints the fix for this machine."
+      return
+      ;;
+    *"no space left on device"* | *"DiskPressure"*)
+      echo "CAUSE: Docker is out of disk space."
+      echo "NEXT:  free space with 'docker system prune' (and 'docker builder prune'), or give Docker Desktop a bigger disk, then 'make up'."
+      return
+      ;;
+  esac
+  case "$api_exit $etcd_exit" in
+    *" 137 "* | *OOMKilled*)
+      echo "CAUSE: the API server or etcd was killed for lack of memory."
+      echo "NEXT:  give Docker at least 4 GiB (Docker Desktop: Settings > Resources > Memory; WSL engine: 'memory=6GB' under [wsl2] in %UserProfile%\\.wslconfig, then 'wsl --shutdown') and run 'make up'."
+      return
+      ;;
+  esac
+  case "$etcd" in
+    *"took too long"* | *"slow fdatasync"* | *"leader failed to send out heartbeat on time"*)
+      echo "CAUSE: etcd (the cluster's database) is too slow to keep up, so the API server keeps timing out. The disk or CPU given to Docker is too slow or too busy."
+      echo "NEXT:  close other heavy programs, give Docker more CPU and memory, keep the repository inside WSL (not /mnt/c), and run 'make up' again."
+      return
+      ;;
+  esac
+  case "$api" in
+    *"2379"*"connection refused"* | *"connection refused"*"2379"* | *"2379"*"context deadline exceeded"* | *"etcd"*"connection refused"*)
+      echo "CAUSE: the API server can't reach etcd, so it stops answering."
+      echo "NEXT:  see the etcd lines below for why etcd stopped; 'make preflight' checks memory and limits."
+      return
+      ;;
+  esac
+  if [[ -z "$api" && -z "$api_exit" ]]; then
+    echo "CAUSE: the kubelet never started the API server."
+    echo "NEXT:  the kubelet lines below say why; 'make preflight' checks the usual reasons (cgroup v2, limits, memory)."
+    return
   fi
-  docker exec "$NODE" crictl logs --tail 25 "$id" 2>&1 | sed 's/^/  /'
+  echo "CAUSE: the API server started but stopped answering (state: ${api_exit:-unknown}); none of the known causes matched."
+  echo "NEXT:  the last lines below are the API server's own words. Try 'kind create cluster --name probe' (kind's defaults, nothing of ours) to tell whether kind runs on this machine at all, then 'kind delete cluster --name probe'."
+}
+
+# Error and warning lines only (klog E/W/F prefixes or common words), last N.
+important_lines() {
+  local lines
+  lines="$(grep -E '^[EWF][0-9]{4} |error|Error|fatal|panic|refused|took too long|killed' | tail -n "${2:-8}")" || true
+  if [[ -n "$lines" ]]; then
+    printf '%s\n' "$lines" | sed 's/^/    /'
+  else
+    echo "    (no error lines)"
+  fi
 }
 
 diagnose() {
-  local log_dir="$1"
+  local log_dir="$1" api etcd kubelet api_exit etcd_exit
   echo >&2
-  echo "kind-cluster: creating the cluster failed. What the node reports:" >&2
+  echo "kind-cluster: the Kubernetes control plane didn't come up." >&2
   if ! docker inspect "$NODE" >/dev/null 2>&1; then
-    echo "  the node container $NODE does not exist (Docker could not start it)" >&2
+    echo "CAUSE: the node container $NODE does not exist, so Docker couldn't start it." >&2
+    echo "NEXT:  the lines above from kind say why; check 'docker info' works and Docker has free disk space." >&2
     return 0
   fi
+  api="$(component_log kube-apiserver)"
+  etcd="$(component_log etcd)"
+  kubelet="$(docker exec "$NODE" journalctl -u kubelet --no-pager -n 60 2>&1 || true)"
+  api_exit="$(component_exit kube-apiserver)"
+  etcd_exit="$(component_exit etcd)"
   {
-    echo "--- containers in the node"
-    docker exec "$NODE" crictl ps -a 2>&1 | sed 's/^/  /'
-    echo "--- kube-apiserver (last lines)"
-    component_log kube-apiserver
-    echo "--- etcd (last lines)"
-    component_log etcd
-    echo "--- kubelet (last lines)"
-    docker exec "$NODE" journalctl -u kubelet --no-pager -n 25 2>&1 | sed 's/^/  /'
+    explain_failure "$api" "$etcd" "$kubelet" "$api_exit" "$etcd_exit"
+    echo
+    echo "Evidence (last error lines):"
+    echo "  kube-apiserver (${api_exit:-never started}):"
+    printf '%s\n' "$api" | important_lines - 8
+    echo "  etcd (${etcd_exit:-never started}):"
+    printf '%s\n' "$etcd" | important_lines - 6
+    echo "  kubelet:"
+    printf '%s\n' "$kubelet" | important_lines - 6
   } >&2
+  mkdir -p "$log_dir"
   if kind export logs "$log_dir" --name "$CLUSTER" >/dev/null 2>&1; then
-    echo "Full logs saved in $log_dir (attach them when asking for help)." >&2
+    echo "Full logs: $log_dir (attach them when asking for help)." >&2
   fi
 }
 
+# kind prints kubeadm's whole verbose output and a Go stack trace on failure.
+# Keep all of it in a file and show only kind's own progress lines.
 create() {
-  local config="$1" log_dir
+  local config="$1" log_dir rc
   shift
   log_dir="${KIND_LOG_DIR:-$REPO_ROOT/.kind-logs/$(date +%Y%m%d-%H%M%S)}"
+  mkdir -p "$log_dir"
   # --retain keeps the node after a failure so its logs can be read.
-  if kind create cluster --name "$CLUSTER" --config "$config" --retain "$@"; then
+  set +e
+  kind create cluster --name "$CLUSTER" --config "$config" --retain "$@" 2>&1 |
+    tee "$log_dir/kind-create.log" | progress_lines
+  rc="${PIPESTATUS[0]}"
+  set -e
+  if [[ "$rc" -eq 0 ]]; then
+    rm -rf "$log_dir"
+    rmdir "$(dirname "$log_dir")" 2>/dev/null || true
     return 0
   fi
   diagnose "$log_dir"
   kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
-  echo "kind-cluster: the half-created cluster was removed; fix the cause above and run 'make up' again." >&2
+  echo "kind-cluster: the half-created cluster was removed. Fix the cause above, then run 'make up' again. (kind's full output: $log_dir/kind-create.log)" >&2
   return 1
+}
+
+# kind's progress (" ✓ Preparing nodes", "Creating cluster ...") without the
+# kubeadm log lines and stack frames.
+progress_lines() {
+  grep --line-buffered -vE '^[IWEF][0-9]{4} |^[[:space:]]+[^[:space:]✓✗•]|^(k8s\.io|github\.com|runtime|main)[./]|^error: |^Command Output:|^Stack Trace:' || true
 }
 
 main() {
