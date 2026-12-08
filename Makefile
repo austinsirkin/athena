@@ -86,7 +86,7 @@ openapi-check: ## Fail if docs/openapi.json is out of date
 	diff -q docs/openapi.json /tmp/athena-openapi.json
 
 # --- Local cluster -------------------------------------------------------------
-.PHONY: cert-status preflight cluster-up cluster-down cert-manager secrets load deploy migrate up down renew-certs
+.PHONY: cert-status preflight cluster-up cluster-down cluster-stop cluster-start cert-manager secrets load deploy migrate up down renew-certs
 cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypted in etcd)
 	@kind get clusters | grep -qx '$(CLUSTER)' || scripts/kind-cluster.sh preflight
 	scripts/gen-etcd-encryption.sh $(KIND_SECRETS)
@@ -97,6 +97,17 @@ cluster-up: ## Create the kind cluster (HTTPS on 127.0.0.1:443, Secrets encrypte
 
 preflight: ## Check this machine can run the kind cluster (Docker, cgroup v2, repo location, limits)
 	scripts/kind-cluster.sh preflight
+
+cluster-stop: stop ## Stop everything: app, database, then the kind node itself (all data kept)
+	docker stop $(CLUSTER)-control-plane
+
+cluster-start: ## Start a stopped kind node, wait for Kubernetes, then the database and app
+	docker start $(CLUSTER)-control-plane
+	@for i in $$(seq 90); do \
+	  kubectl --context kind-$(CLUSTER) get --raw /readyz >/dev/null 2>&1 && exit 0; sleep 2; \
+	done; echo "Kubernetes API did not come back within 180s; try: docker logs $(CLUSTER)-control-plane" >&2; exit 1
+	kubectl --context kind-$(CLUSTER) wait --for=condition=Ready node --all --timeout=180s
+	$(MAKE) start
 
 cluster-down: ## Delete the kind cluster and ALL its data
 	kind delete cluster --name $(CLUSTER)

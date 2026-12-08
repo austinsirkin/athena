@@ -278,6 +278,7 @@ Run `make help` for the full list.
 |---|---|
 | `make up` | Cluster + cert-manager + images + deploy |
 | `make start` / `make stop` | Start or stop the database and app together (data is kept) |
+| `make cluster-stop` / `make cluster-start` | Stop or start everything, including the kind node itself (data is kept) |
 | `make start-db` / `make stop-db` | Start or stop only the database |
 | `make start-app` / `make stop-app` | Start or stop only the app |
 | `make deploy` | Re-apply manifests and run migrations (after `make build load`) |
@@ -294,6 +295,42 @@ Run `make help` for the full list.
 
 Stopping scales a workload to zero, so the database volume, secrets and
 configuration all survive and `make start` brings back the same state.
+
+### Stopping, restarting and removing
+
+| You want to | Stop with | Start again with | What is kept |
+|---|---|---|---|
+| Pause the app, leave Kubernetes running | `make stop` | `make start` | Everything |
+| Stop everything and free the CPU and memory (also before closing Docker Desktop or rebooting) | `make cluster-stop` | `make cluster-start` | Everything |
+| Remove the app and all its data | `make cluster-down` | `make up` | Only the files on your machine (below) |
+
+`make cluster-stop` shuts the app and then PostgreSQL down cleanly, and then
+stops the kind node container. `make cluster-start` starts the node, waits for
+Kubernetes, then starts the database and the app. After a reboot or a Docker
+Desktop restart the node may stay stopped; if `make status` cannot reach the
+cluster, run `make cluster-start`.
+
+`make cluster-down` deletes the kind cluster: the database, the in-cluster
+backups and every Kubernetes Secret are gone. These files on your machine are
+kept, and `make up` reuses them:
+
+| Path | Contents |
+|---|---|
+| `infra/k8s/overlays/local/.secrets/` | database passwords, Django and field-encryption keys, the local CA (so the browser keeps trusting it), the backup key pair |
+| `infra/kind/.secrets/` | the etcd encryption key |
+| `backups/` | encrypted backups you copied out with `make backup-fetch` |
+
+To keep the data across `make cluster-down`, run `make backup` and
+`make backup-fetch` first. Keep `.secrets/backup/identity.txt`: it is the
+only key that can decrypt those files. Note that `make restore` reads only
+from the cluster's backup volume; there is no target yet that restores a
+fetched file into a new cluster.
+
+For a completely fresh start, run `make cluster-down`, then delete
+`infra/k8s/overlays/local/.secrets/` and `infra/kind/.secrets/`. The next
+`make up` generates new keys and a new CA, which you then trust in the
+browser again. Encrypted data and backups made with the old keys can no
+longer be read, so do this only when you no longer need them.
 
 If your network intercepts TLS (a corporate proxy), pass its CA bundle to image
 builds with `EXTRA_CA=/path/to/ca.pem`. It is mounted as a BuildKit secret and
@@ -625,7 +662,8 @@ installed.
   than its name.
 - Point-in-time recovery (continuous WAL archiving); today's backups are
   nightly logical dumps.
-- Shipping backups off the node automatically (today: `make backup-fetch`).
+- Shipping backups off the node automatically (today: `make backup-fetch`),
+  and a `make restore` that takes a fetched file into a new cluster.
 - Image signing and vulnerability scanning in CI.
 - A production overlay that pulls images from a registry and reads secrets
   from an external secret manager.

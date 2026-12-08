@@ -108,6 +108,15 @@ jobs:
           make backup-fetch
           if grep -l "ci-marker" backups/*.dump.age; then echo "plaintext found in backup"; exit 1; fi
           make smoke
+      - name: Whole cluster stopped and started again keeps its data
+        run: |
+          make cluster-stop
+          test "$(docker inspect -f '{{.State.Running}}' athena-control-plane)" = false
+          make cluster-start
+          db=(kubectl --context kind-athena -n athena exec statefulset/athena-db -- psql -U postgres -d athena_db -v ON_ERROR_STOP=1 -tAc)
+          test "$("${db[@]}" "SELECT note FROM backup_probe")" = "ci-marker"
+          test "$("${db[@]}" "SELECT count(*) > 0 FROM athena_user")" = t
+          make smoke
       - name: Diagnostics
         if: failure()
         run: |
